@@ -1,0 +1,7 @@
+{
+  "name": "G-Guia.IA",
+  "description": "G-Guia.IA — Portal Inteligente de Gestão de Guias",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
+
