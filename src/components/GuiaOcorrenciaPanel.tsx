@@ -1,5 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import {
+  AlertTriangle,
+  CalendarClock,
   CheckSquare,
   Eye,
   FilePlus2,
@@ -9,12 +11,18 @@ import {
   Lock,
   Plus,
   Search,
+  Sparkles,
   Square,
   Trash2,
   X,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { TABELA_CARGA_HORARIA_MAGISTERIO_LIST } from '../utils/magisterioCalculos';
+import {
+  REGRA_RETORNO_ANTECIPADO_FERIAS,
+  gerarTextoRetornoAntecipadoFerias,
+  verificarRiscoViradaAno,
+} from '../utils/faltasRegras';
 import type {
   AuthorizedUser,
   EscolaRecord,
@@ -25,6 +33,7 @@ import type {
 } from '../types';
 import { GuiaDeQiDocument } from './GuiaDeQiDocument';
 import { StatusLabel } from './StatusLabel';
+import { AfastamentosSection, validateServidoresAfastamentos } from './AfastamentosSection';
 
 interface GuiaOcorrenciaPanelProps {
   currentUser: AuthorizedUser;
@@ -48,6 +57,7 @@ const emptyServidor = (): ServidorQiItem => ({
   aulas_mensais: 108,
   dias: 30,
   informacoes: '',
+  historico_afastamentos: [],
 });
 
 const STATUS_TABS: { key: 'TODOS' | GuiaStatus; label: string }[] = [
@@ -138,6 +148,19 @@ export function GuiaOcorrenciaPanel({
   const [reqPdfFile, setReqPdfFile] = useState<File | null>(null);
 
   const [busy, setBusy] = useState(false);
+  const [editorError, setEditorError] = useState<string | null>(null);
+  const [retornoFeriasMap, setRetornoFeriasMap] = useState<
+    Record<
+      string,
+      {
+        open: boolean;
+        feriasInicio: string;
+        feriasFim: string;
+        dataRetorno: string;
+        diasUteisRestantes: string;
+      }
+    >
+  >({});
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null,
   );
@@ -171,6 +194,7 @@ export function GuiaOcorrenciaPanel({
 
   const closeEditor = () => {
     setShowEditor(false);
+    setEditorError(null);
     try {
       sessionStorage.removeItem(getDraftKey(currentUser.id));
     } catch {
@@ -244,6 +268,12 @@ export function GuiaOcorrenciaPanel({
 
   const handleSaveGuia = async (e: FormEvent) => {
     e.preventDefault();
+    const afError = validateServidoresAfastamentos(servidores);
+    if (afError) {
+      setEditorError(afError);
+      return;
+    }
+    setEditorError(null);
     setBusy(true);
     setFeedback(null);
     try {
@@ -733,6 +763,11 @@ export function GuiaOcorrenciaPanel({
               </button>
             </div>
             <form onSubmit={handleSaveGuia} className="p-6 overflow-y-auto space-y-5">
+              {editorError && (
+                <div className="p-3 rounded-lg bg-red-50 border border-red-300 text-xs font-semibold text-red-900">
+                  {editorError}
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
@@ -798,71 +833,397 @@ export function GuiaOcorrenciaPanel({
                     key={srv.id}
                     className="p-4 border border-slate-200 rounded-lg bg-slate-50/70 space-y-3"
                   >
-                    <div className="grid grid-cols-1 sm:grid-cols-5 gap-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold font-mono text-[#18375B]">
+                        REGISTRO #{idx + 1}
+                      </span>
+                      {servidores.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditorError(null);
+                            setServidores((p) => p.filter((_, i) => i !== idx));
+                          }}
+                          className="text-xs text-red-700 hover:underline font-semibold cursor-pointer"
+                        >
+                          Remover
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-6 gap-3">
+                      <div>
+                        <label className="block text-[10.5px] font-medium text-slate-600 mb-1">
+                          MASP *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          placeholder="0000000-0"
+                          value={srv.masp}
+                          onChange={(e) => {
+                            setEditorError(null);
+                            setServidores((p) =>
+                              p.map((x, i) => (i === idx ? { ...x, masp: e.target.value } : x)),
+                            );
+                          }}
+                          className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10.5px] font-medium text-slate-600 mb-1">
+                          Adm
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="01"
+                          value={srv.adm || '01'}
+                          onChange={(e) =>
+                            setServidores((p) =>
+                              p.map((x, i) => (i === idx ? { ...x, adm: e.target.value } : x)),
+                            )
+                          }
+                          className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded bg-white"
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="block text-[10.5px] font-medium text-slate-600 mb-1">
+                          Nome do Servidor *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          placeholder="Nome completo"
+                          value={srv.nome}
+                          onChange={(e) => {
+                            setEditorError(null);
+                            setServidores((p) =>
+                              p.map((x, i) => (i === idx ? { ...x, nome: e.target.value } : x)),
+                            );
+                          }}
+                          className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10.5px] font-medium text-slate-600 mb-1">
+                          Cargo *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          placeholder="PEBD, EEB, ATB..."
+                          value={srv.cargo}
+                          onChange={(e) =>
+                            setServidores((p) =>
+                              p.map((x, i) => (i === idx ? { ...x, cargo: e.target.value } : x)),
+                            )
+                          }
+                          className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10.5px] font-medium text-slate-600 mb-1">
+                          Cód. EX / Cód. AF
+                        </label>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <input
+                            type="text"
+                            placeholder="EX: 18"
+                            title="Código Situação Exercício (EX)"
+                            value={srv.cod_sit_ex || ''}
+                            onChange={(e) =>
+                              setServidores((p) =>
+                                p.map((x, i) =>
+                                  i === idx ? { ...x, cod_sit_ex: e.target.value } : x,
+                                ),
+                              )
+                            }
+                            className="w-full px-2 py-1.5 text-xs font-mono border border-slate-300 rounded bg-white"
+                          />
+                          <input
+                            type="text"
+                            placeholder="AF: 06"
+                            title="Código Situação Afastamento (AF)"
+                            value={srv.cod_sit_af || ''}
+                            onChange={(e) => {
+                              setEditorError(null);
+                              setServidores((p) =>
+                                p.map((x, i) =>
+                                  i === idx ? { ...x, cod_sit_af: e.target.value } : x,
+                                ),
+                              );
+                            }}
+                            className="w-full px-2 py-1.5 text-xs font-mono border border-slate-300 rounded bg-white"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      <div>
+                        <label className="block text-[10.5px] font-medium text-slate-600 mb-1">
+                          Início
+                        </label>
+                        <input
+                          type="date"
+                          value={srv.periodo_inicio || ''}
+                          onChange={(e) =>
+                            setServidores((p) =>
+                              p.map((x, i) =>
+                                i === idx ? { ...x, periodo_inicio: e.target.value } : x,
+                              ),
+                            )
+                          }
+                          className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10.5px] font-medium text-slate-600 mb-1">
+                          Término
+                        </label>
+                        <input
+                          type="date"
+                          value={srv.periodo_fim || ''}
+                          onChange={(e) =>
+                            setServidores((p) =>
+                              p.map((x, i) =>
+                                i === idx ? { ...x, periodo_fim: e.target.value } : x,
+                              ),
+                            )
+                          }
+                          className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10.5px] font-medium text-slate-600 mb-1">
+                          Carga (SEE-MG)
+                        </label>
+                        <select
+                          value={srv.aulas_mensais}
+                          onChange={(e) =>
+                            setServidores((p) =>
+                              p.map((x, i) =>
+                                i === idx ? { ...x, aulas_mensais: Number(e.target.value) } : x,
+                              ),
+                            )
+                          }
+                          className="w-full px-2 py-1.5 text-xs font-mono border border-slate-300 rounded bg-white"
+                        >
+                          {TABELA_CARGA_HORARIA_MAGISTERIO_LIST.map((ch) => (
+                            <option key={ch.aulasSemanais} value={ch.aulasMensais}>
+                              {ch.aulasSemanais}h/a → {ch.aulasMensais}m
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[10.5px] font-medium text-slate-600 mb-1">
+                          Dias (1–30)
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={30}
+                          value={srv.dias ?? 30}
+                          onChange={(e) =>
+                            setServidores((p) =>
+                              p.map((x, i) =>
+                                i === idx ? { ...x, dias: Number(e.target.value) || 1 } : x,
+                              ),
+                            )
+                          }
+                          className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded bg-white"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                        <label className="block text-[10.5px] font-medium text-slate-600">
+                          Informações Adicionais / Campo 05
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const key = srv.id || `idx-${idx}`;
+                            setRetornoFeriasMap((prev) => {
+                              const current = prev[key] || {
+                                open: false,
+                                feriasInicio: '',
+                                feriasFim: '',
+                                dataRetorno: '',
+                                diasUteisRestantes: '',
+                              };
+                              return { ...prev, [key]: { ...current, open: !current.open } };
+                            });
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-amber-300 bg-amber-50 hover:bg-amber-100 text-[10px] font-semibold text-amber-900 cursor-pointer"
+                        >
+                          <CalendarClock className="w-3 h-3 text-amber-700" />
+                          Retorno Antecipado de Férias (ATB / Secretário)
+                        </button>
+                      </div>
+
+                      {(() => {
+                        const key = srv.id || `idx-${idx}`;
+                        const rf = retornoFeriasMap[key];
+                        if (!rf?.open) return null;
+                        const updateRf = (
+                          patch: Partial<{
+                            feriasInicio: string;
+                            feriasFim: string;
+                            dataRetorno: string;
+                            diasUteisRestantes: string;
+                          }>,
+                        ) => {
+                          setRetornoFeriasMap((prev) => ({
+                            ...prev,
+                            [key]: { ...(prev[key] || rf), ...patch },
+                          }));
+                        };
+                        const previewText = gerarTextoRetornoAntecipadoFerias(rf);
+                        const virada = verificarRiscoViradaAno(
+                          rf.dataRetorno || rf.feriasFim,
+                          rf.diasUteisRestantes.trim() !== ''
+                            ? Number(rf.diasUteisRestantes)
+                            : undefined,
+                        );
+                        return (
+                          <div className="mb-2 p-3 rounded-lg border border-amber-200 bg-amber-50/50 space-y-2.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-[10.5px] font-bold text-amber-950">
+                                {REGRA_RETORNO_ANTECIPADO_FERIAS.titulo}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setRetornoFeriasMap((prev) => ({
+                                    ...prev,
+                                    [key]: { ...rf, open: false },
+                                  }))
+                                }
+                                className="text-[10px] text-slate-500 hover:text-slate-900 cursor-pointer"
+                              >
+                                Fechar
+                              </button>
+                            </div>
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                              <div>
+                                <label className="block text-[10px] font-medium text-slate-700 mb-0.5">
+                                  Férias Início *
+                                </label>
+                                <input
+                                  type="date"
+                                  value={rf.feriasInicio}
+                                  onChange={(e) => updateRf({ feriasInicio: e.target.value })}
+                                  className="w-full px-2 py-1 text-[11px] border border-slate-300 rounded bg-white"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[10px] font-medium text-slate-700 mb-0.5">
+                                  Férias Fim *
+                                </label>
+                                <input
+                                  type="date"
+                                  value={rf.feriasFim}
+                                  onChange={(e) => updateRf({ feriasFim: e.target.value })}
+                                  className="w-full px-2 py-1 text-[11px] border border-slate-300 rounded bg-white"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[10px] font-medium text-slate-700 mb-0.5">
+                                  Data de Retorno *
+                                </label>
+                                <input
+                                  type="date"
+                                  value={rf.dataRetorno}
+                                  onChange={(e) => updateRf({ dataRetorno: e.target.value })}
+                                  className="w-full px-2 py-1 text-[11px] border border-slate-300 rounded bg-white"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[10px] font-medium text-slate-700 mb-0.5">
+                                  Dias úteis restantes *
+                                </label>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={365}
+                                  placeholder="Ex: 5"
+                                  value={rf.diasUteisRestantes}
+                                  onChange={(e) => updateRf({ diasUteisRestantes: e.target.value })}
+                                  className="w-full px-2 py-1 text-[11px] font-mono border border-slate-300 rounded bg-white"
+                                />
+                              </div>
+                            </div>
+
+                            <div
+                              className={`p-2 rounded border text-[10.5px] flex items-start gap-1.5 ${
+                                virada.risco
+                                  ? 'bg-rose-50 border-rose-300 text-rose-900 font-medium'
+                                  : 'bg-white border-amber-200 text-amber-900'
+                              }`}
+                            >
+                              <AlertTriangle
+                                className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${
+                                  virada.risco ? 'text-rose-700' : 'text-amber-700'
+                                }`}
+                              />
+                              <span>
+                                {virada.mensagem || REGRA_RETORNO_ANTECIPADO_FERIAS.alerta}
+                              </span>
+                            </div>
+
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1 border-t border-amber-200/70">
+                              <p className="text-[10.5px] text-slate-700 italic leading-snug flex-1">
+                                &ldquo;{previewText}&rdquo;
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditorError(null);
+                                  setServidores((p) =>
+                                    p.map((x, i) =>
+                                      i === idx ? { ...x, informacoes: previewText } : x,
+                                    ),
+                                  );
+                                }}
+                                className="inline-flex items-center justify-center gap-1 px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-700 text-white text-[10.5px] font-semibold cursor-pointer shrink-0"
+                              >
+                                <Sparkles className="w-3 h-3" />
+                                Aplicar texto no Campo 05
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })()}
+
                       <input
                         type="text"
-                        required
-                        placeholder="MASP *"
-                        value={srv.masp}
-                        onChange={(e) =>
-                          setServidores((p) =>
-                            p.map((x, i) => (i === idx ? { ...x, masp: e.target.value } : x)),
-                          )
-                        }
-                        className="px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded bg-white"
-                      />
-                      <input
-                        type="text"
-                        required
-                        placeholder="Nome do Servidor *"
-                        value={srv.nome}
-                        onChange={(e) =>
-                          setServidores((p) =>
-                            p.map((x, i) => (i === idx ? { ...x, nome: e.target.value } : x)),
-                          )
-                        }
-                        className="sm:col-span-2 px-2.5 py-1.5 text-xs border border-slate-300 rounded bg-white"
-                      />
-                      <input
-                        type="text"
-                        required
-                        placeholder="Cargo *"
-                        value={srv.cargo}
-                        onChange={(e) =>
-                          setServidores((p) =>
-                            p.map((x, i) => (i === idx ? { ...x, cargo: e.target.value } : x)),
-                          )
-                        }
-                        className="px-2.5 py-1.5 text-xs border border-slate-300 rounded bg-white"
-                      />
-                      <select
-                        value={srv.aulas_mensais}
-                        onChange={(e) =>
+                        placeholder="Detalhamento da ocorrência, período, justificativa ou afastamento"
+                        value={srv.informacoes}
+                        onChange={(e) => {
+                          setEditorError(null);
                           setServidores((p) =>
                             p.map((x, i) =>
-                              i === idx ? { ...x, aulas_mensais: Number(e.target.value) } : x,
+                              i === idx ? { ...x, informacoes: e.target.value } : x,
                             ),
-                          )
-                        }
-                        className="px-2 py-1.5 text-xs font-mono border border-slate-300 rounded bg-white"
-                      >
-                        {TABELA_CARGA_HORARIA_MAGISTERIO_LIST.map((ch) => (
-                          <option key={ch.aulasSemanais} value={ch.aulasMensais}>
-                            {ch.aulasSemanais}h/a → {ch.aulasMensais}m
-                          </option>
-                        ))}
-                      </select>
+                          );
+                        }}
+                        className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded bg-white"
+                      />
                     </div>
-                    <input
-                      type="text"
-                      placeholder="Informações da ocorrência (Campo 05)"
-                      value={srv.informacoes}
-                      onChange={(e) =>
+
+                    <AfastamentosSection
+                      afastamentos={srv.historico_afastamentos || []}
+                      onChange={(next) => {
+                        setEditorError(null);
                         setServidores((p) =>
-                          p.map((x, i) => (i === idx ? { ...x, informacoes: e.target.value } : x)),
-                        )
-                      }
-                      className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded bg-white"
+                          p.map((x, i) =>
+                            i === idx ? { ...x, historico_afastamentos: next } : x,
+                          ),
+                        );
+                      }}
                     />
                   </div>
                 ))}

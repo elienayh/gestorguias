@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
+  AlertTriangle,
+  Calculator,
   CheckCircle2,
   Download,
   Edit3,
   Eye,
   FilePlus2,
+  Info,
   Lock,
   Printer,
   QrCode,
@@ -12,6 +15,7 @@ import {
   Search,
   Send,
   ShieldCheck,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -24,6 +28,17 @@ import {
   type GuiaFaltasRecord,
   type GuiaStatus,
 } from '../types';
+import {
+  REGRAS_FALTAS,
+  REGRAS_GERAIS_FALTAS,
+  BUCKET_LABELS,
+  calcularFaltaSeeMg,
+  formatHa,
+  getRegraFaltaById,
+  inferTipoFaltaFromMotivo,
+  type BucketDesconto,
+  type TipoFaltaId,
+} from '../utils/faltasRegras';
 import { StatusLabel } from './StatusLabel';
 
 interface GuiaFaltasPanelProps {
@@ -43,52 +58,6 @@ const CARGO_SUGGESTIONS = [
   'TDE - Técnico da Educação',
 ];
 
-const MOTIVO_OPTIONS = [
-  'Exercício - Tipo 1',
-  'Greve com Desconto – Tipo 2',
-  'Licença Negada/indeferida - Tipo 1',
-  'Faltas de Módulo - Falta Tipo 1',
-  'Eleição (TRE) – Falta Tipo 27',
-  'Falta folga compensativa/férias regulamentares – Falta Tipo 9',
-  'Retorno de Férias Regulamentares (ATB/Secretário)',
-];
-
-const MOTIVO_TEMPLATES: Record<string, string> = {
-  'Exercício - Tipo 1':
-    '04h/a de falta exercício no AEC referente ao dia {periodo} – Falta Tipo 1',
-  'Greve com Desconto – Tipo 2':
-    '04h/a de faltas no RB + 01h/a de falta no AEC + 04h/a de faltas no AEJ, referente à Greve feita no dia {periodo} – Falta Tipo 2',
-  'Licença Negada/indeferida - Tipo 1':
-    '04h/a de faltas no RB + 01h/a de falta no AEC referente à licença em {periodo}, negada conf. o MG: __/__/____, Pág. __, Cl __ – Falta Tipo 1.',
-  'Faltas de Módulo - Falta Tipo 1':
-    '04h/a de Falta exercício no AEC referente ao dia {periodo} – Falta Tipo 1 (reunião de módulo)',
-  'Eleição (TRE) – Falta Tipo 27':
-    '04h/a de faltas no RB + 01h/a de falta no AEC referente a Folga Compensativa do TRE usufruída em {periodo}, Faltas Tipo 27',
-  'Falta folga compensativa/férias regulamentares – Falta Tipo 9':
-    '01 dia de falta referente ao dia {periodo}, usufruída como Folga Compensativa relativa ao retorno antecipado de férias regulamentares, restando-lhe ainda ___ dias – Falta Tipo 9',
-  'Retorno de Férias Regulamentares (ATB/Secretário)':
-    'Férias regulamentares de __/__ a __/__/____, servidor retornou no dia {periodo}, devido à demanda de serviço, restando ___ dias úteis a serem usufruídos posteriormente',
-};
-
-function formatBrShort(dateStr: string): string {
-  if (!dateStr) return 'DD/MM/AA';
-  const parts = dateStr.split('-');
-  if (parts.length === 3) {
-    return `${parts[2]}/${parts[1]}/${parts[0].slice(-2)}`;
-  }
-  return dateStr;
-}
-
-function buildTemplateText(selectedMotivo: string, inicio: string, fim: string): string {
-  const template = MOTIVO_TEMPLATES[selectedMotivo] || '';
-  if (!template) return '';
-  const periodoLabel =
-    inicio && fim && fim !== inicio
-      ? `${formatBrShort(inicio)} a ${formatBrShort(fim)}`
-      : formatBrShort(inicio || fim);
-  return template.replace('{periodo}', periodoLabel);
-}
-
 interface FaltasDraft {
   showCreate: boolean;
   editingId: string | null;
@@ -98,11 +67,21 @@ interface FaltasDraft {
   nomeServidor: string;
   cargo: string;
   vinculo: 'Efetivo' | 'Contratado';
+  tipoFaltaId: TipoFaltaId;
   motivo: string;
   periodoInicio: string;
   periodoFim: string;
   dias: number;
+  qtdAulasDia: string;
+  qtdHorasModulo: string;
+  cadastrosMensais: Partial<Record<BucketDesconto, string>>;
+  saldosCascata: Partial<Record<BucketDesconto, string>>;
+  mgData: string;
+  mgPagina: string;
+  mgColuna: string;
+  diasRestantes: string;
   informacoes: string;
+  manualTextOverride: boolean;
 }
 
 function getFaltasDraftKey(userId: string) {
@@ -156,18 +135,74 @@ export function GuiaFaltasPanel({
   const [vinculo, setVinculo] = useState<'Efetivo' | 'Contratado'>(
     initialDraft.vinculo || 'Efetivo',
   );
-  const [motivo, setMotivo] = useState(initialDraft.motivo || MOTIVO_OPTIONS[0]);
+  const initialTipoId: TipoFaltaId =
+    initialDraft.tipoFaltaId ||
+    (initialDraft.motivo ? inferTipoFaltaFromMotivo(initialDraft.motivo) : REGRAS_FALTAS[0].id);
+
+  const [tipoFaltaId, setTipoFaltaId] = useState<TipoFaltaId>(initialTipoId);
+  const [motivo, setMotivo] = useState(
+    initialDraft.motivo || getRegraFaltaById(initialTipoId).titulo,
+  );
   const [periodoInicio, setPeriodoInicio] = useState(initialDraft.periodoInicio || '');
   const [periodoFim, setPeriodoFim] = useState(initialDraft.periodoFim || '');
   const [dias, setDias] = useState(initialDraft.dias || 1);
-  const [informacoes, setInformacoes] = useState(
-    initialDraft.informacoes || buildTemplateText(MOTIVO_OPTIONS[0], '', ''),
+  const [qtdAulasDia, setQtdAulasDia] = useState(initialDraft.qtdAulasDia || '');
+  const [qtdHorasModulo, setQtdHorasModulo] = useState(initialDraft.qtdHorasModulo || '');
+  const [cadastrosMensais, setCadastrosMensais] = useState<
+    Partial<Record<BucketDesconto, string>>
+  >(initialDraft.cadastrosMensais || { RB: '108', AEC: '', AEJ: '' });
+  const [saldosCascata, setSaldosCascata] = useState<Partial<Record<BucketDesconto, string>>>(
+    initialDraft.saldosCascata || { AEC_AEJ: '', AEJ: '', AEC: '', RB: '' },
   );
+  const [mgData, setMgData] = useState(initialDraft.mgData || '');
+  const [mgPagina, setMgPagina] = useState(initialDraft.mgPagina || '');
+  const [mgColuna, setMgColuna] = useState(initialDraft.mgColuna || '');
+  const [diasRestantes, setDiasRestantes] = useState(initialDraft.diasRestantes || '');
+  const [manualTextOverride, setManualTextOverride] = useState(
+    Boolean(initialDraft.manualTextOverride),
+  );
+  const [formError, setFormError] = useState<string | null>(null);
+  const [informacoes, setInformacoes] = useState(initialDraft.informacoes || '');
 
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null,
   );
+
+  const parseOptNum = (v?: string) => {
+    if (!v || !v.trim()) return 0;
+    const n = Number(v.replace(',', '.'));
+    return Number.isFinite(n) ? n : 0;
+  };
+
+  const calcResult = calcularFaltaSeeMg({
+    tipoId: tipoFaltaId,
+    dataInicio: periodoInicio,
+    dataFim: periodoFim,
+    diasFalta: dias,
+    qtdAulasDia: parseOptNum(qtdAulasDia),
+    qtdHorasModulo: parseOptNum(qtdHorasModulo),
+    cadastrosMensais: {
+      RB: parseOptNum(cadastrosMensais.RB),
+      AEC: parseOptNum(cadastrosMensais.AEC),
+      AEJ: parseOptNum(cadastrosMensais.AEJ),
+    },
+    saldosCascata: {
+      AEC_AEJ: parseOptNum(saldosCascata.AEC_AEJ),
+      AEJ: parseOptNum(saldosCascata.AEJ),
+      AEC: parseOptNum(saldosCascata.AEC),
+      RB: parseOptNum(saldosCascata.RB),
+    },
+    mgData,
+    mgPagina,
+    mgColuna,
+    diasRestantes: diasRestantes.trim() !== '' ? parseOptNum(diasRestantes) : undefined,
+  });
+
+  useEffect(() => {
+    if (!showCreate || manualTextOverride) return;
+    setInformacoes(calcResult.textoGerado);
+  }, [showCreate, manualTextOverride, calcResult.textoGerado]);
 
   useEffect(() => {
     if (!showCreate) return;
@@ -181,11 +216,21 @@ export function GuiaFaltasPanel({
         nomeServidor,
         cargo,
         vinculo,
+        tipoFaltaId,
         motivo,
         periodoInicio,
         periodoFim,
         dias,
+        qtdAulasDia,
+        qtdHorasModulo,
+        cadastrosMensais,
+        saldosCascata,
+        mgData,
+        mgPagina,
+        mgColuna,
+        diasRestantes,
         informacoes,
+        manualTextOverride,
       };
       sessionStorage.setItem(getFaltasDraftKey(currentUser.id), JSON.stringify(payload));
     } catch {
@@ -201,11 +246,21 @@ export function GuiaFaltasPanel({
     nomeServidor,
     cargo,
     vinculo,
+    tipoFaltaId,
     motivo,
     periodoInicio,
     periodoFim,
     dias,
+    qtdAulasDia,
+    qtdHorasModulo,
+    cadastrosMensais,
+    saldosCascata,
+    mgData,
+    mgPagina,
+    mgColuna,
+    diasRestantes,
     informacoes,
+    manualTextOverride,
   ]);
 
   useEffect(() => {
@@ -234,6 +289,7 @@ export function GuiaFaltasPanel({
   const canCreate = ['SECRETARIO', 'DIRETOR', 'ADMIN_SRE'].includes(currentUser.perfil);
 
   const handlePeriodoChange = (inicio: string, fim: string) => {
+    setFormError(null);
     setPeriodoInicio(inicio);
     setPeriodoFim(fim);
     if (inicio && fim) {
@@ -243,18 +299,21 @@ export function GuiaFaltasPanel({
         const diff = Math.floor((d2.getTime() - d1.getTime()) / (1000 * 60 * 60 * 24)) + 1;
         setDias(diff);
       }
-    }
-    if (!editingId) {
-      setInformacoes(buildTemplateText(motivo, inicio, fim));
+    } else if (inicio || fim) {
+      setDias(1);
     }
   };
 
-  const handleMotivoChange = (newMotivo: string) => {
-    setMotivo(newMotivo);
-    setInformacoes(buildTemplateText(newMotivo, periodoInicio, periodoFim));
+  const handleTipoChange = (newId: TipoFaltaId) => {
+    const regra = getRegraFaltaById(newId);
+    setFormError(null);
+    setTipoFaltaId(newId);
+    setMotivo(regra.titulo);
+    setManualTextOverride(false);
   };
 
   const openNewModal = () => {
+    const defaultRegra = REGRAS_FALTAS[0];
     setEditingId(null);
     setEscolaId(currentUser.escola_id || escolas[0]?.id || '');
     setMesReferencia(new Date().toISOString().slice(0, 7));
@@ -262,15 +321,27 @@ export function GuiaFaltasPanel({
     setNomeServidor('');
     setCargo(CARGO_SUGGESTIONS[0]);
     setVinculo('Efetivo');
-    setMotivo(MOTIVO_OPTIONS[0]);
+    setTipoFaltaId(defaultRegra.id);
+    setMotivo(defaultRegra.titulo);
     setPeriodoInicio('');
     setPeriodoFim('');
     setDias(1);
-    setInformacoes(buildTemplateText(MOTIVO_OPTIONS[0], '', ''));
+    setQtdAulasDia('');
+    setQtdHorasModulo('');
+    setCadastrosMensais({ RB: '108', AEC: '', AEJ: '' });
+    setSaldosCascata({ AEC_AEJ: '', AEJ: '', AEC: '', RB: '' });
+    setMgData('');
+    setMgPagina('');
+    setMgColuna('');
+    setDiasRestantes('');
+    setManualTextOverride(false);
+    setFormError(null);
+    setInformacoes('');
     setShowCreate(true);
   };
 
   const openEditModal = (g: GuiaFaltasRecord) => {
+    const inferred = inferTipoFaltaFromMotivo(g.motivo);
     setEditingId(g.id);
     setEscolaId(g.escola_id);
     setMesReferencia(g.mes_referencia);
@@ -278,19 +349,53 @@ export function GuiaFaltasPanel({
     setNomeServidor(g.nome_servidor);
     setCargo(g.cargo);
     setVinculo(g.vinculo);
+    setTipoFaltaId(inferred);
     setMotivo(g.motivo);
     setPeriodoInicio(g.periodo_inicio || '');
     setPeriodoFim(g.periodo_fim || '');
     setDias(g.dias || 1);
+    setQtdAulasDia('');
+    setQtdHorasModulo('');
+    setCadastrosMensais({ RB: '108', AEC: '', AEJ: '' });
+    setSaldosCascata({ AEC_AEJ: '', AEJ: '', AEC: '', RB: '' });
+    setMgData('');
+    setMgPagina('');
+    setMgColuna('');
+    setDiasRestantes('');
+    setManualTextOverride(true);
+    setFormError(null);
     setInformacoes(g.informacoes);
     setShowCreate(true);
   };
 
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
+    setFormError(null);
+
+    if (calcResult.regra.exigeMg && !manualTextOverride) {
+      if (!mgData.trim() || !mgPagina.trim() || !mgColuna.trim()) {
+        setFormError(
+          'Para Licença Negada / Indeferida, informe Data do MG, Página e Coluna.',
+        );
+        return;
+      }
+    }
+    if (calcResult.regra.exigeDiasRestantes && !manualTextOverride) {
+      if (diasRestantes.trim() === '') {
+        setFormError(
+          'Para Folga Compensativa / Férias Regulamentares (Tipo 9), informe os dias restantes.',
+        );
+        return;
+      }
+    }
+
     setBusy(true);
     setFeedback(null);
     try {
+      // Garante que nenhuma menção à natureza da falta seja persistida na guia
+      const textoLimpo = informacoes
+        .replace(/\s*\(?\s*natureza\s+da\s+falta[^)]*\)?/gi, '')
+        .trim();
       const payload = {
         escola_id: escolaId || undefined,
         mes_referencia: mesReferencia,
@@ -302,7 +407,7 @@ export function GuiaFaltasPanel({
         periodo_inicio: periodoInicio || null,
         periodo_fim: periodoFim || null,
         dias,
-        informacoes,
+        informacoes: textoLimpo,
       };
       if (editingId) {
         await apiFetch(`/api/guias-faltas/${editingId}`, {
@@ -415,7 +520,7 @@ export function GuiaFaltasPanel({
             Guias de Faltas (SEE-MG)
           </h2>
           <p className="text-sm text-slate-600">
-            7 modelos oficiais de faltas/ocorrências de frequência, edição, espelho e homologação.
+            Assistente inteligente SEE-MG com cálculo automático RB/AEC/AEJ, edição e homologação.
           </p>
         </div>
 
@@ -582,11 +687,16 @@ export function GuiaFaltasPanel({
       {/* Modal de Cadastro / Edição */}
       {showCreate && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-2xl overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
-              <h3 className="font-display text-base font-bold text-slate-900">
-                {editingId ? 'Editar Guia de Faltas' : 'Registrar Guia de Faltas (SEE-MG)'}
-              </h3>
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-3xl max-h-[92vh] flex flex-col overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between shrink-0">
+              <div>
+                <h3 className="font-display text-base font-bold text-slate-900">
+                  {editingId ? 'Editar Guia de Faltas' : 'Registrar Guia de Faltas (SEE-MG)'}
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Assistente inteligente com cálculo e redação oficial conforme regras SEE-MG.
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={closeCreateModal}
@@ -596,7 +706,13 @@ export function GuiaFaltasPanel({
               </button>
             </div>
 
-            <form onSubmit={handleSave} className="p-6 space-y-4">
+            <form onSubmit={handleSave} className="p-6 space-y-4 overflow-y-auto">
+              {formError && (
+                <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs font-medium text-rose-900 flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 text-rose-700 mt-0.5" />
+                  <span>{formError}</span>
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 {currentUser.perfil === 'ADMIN_SRE' && (
                   <div className="sm:col-span-2">
@@ -681,23 +797,31 @@ export function GuiaFaltasPanel({
                 </div>
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Motivo Oficial SEE-MG *
+                    Tipo de Falta Oficial SEE-MG *
                   </label>
                   <select
-                    value={motivo}
-                    onChange={(e) => handleMotivoChange(e.target.value)}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                    value={tipoFaltaId}
+                    onChange={(e) => handleTipoChange(e.target.value as TipoFaltaId)}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white font-medium text-slate-900"
                   >
-                    {MOTIVO_OPTIONS.map((m) => (
-                      <option key={m} value={m}>
-                        {m}
+                    {REGRAS_FALTAS.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.titulo}
                       </option>
                     ))}
                   </select>
+                  <p className="mt-1 text-[11px] text-slate-500 flex items-center gap-1">
+                    <Info className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    Para Retorno Antecipado de Férias de ATB / Secretário, utilize o assistente na
+                    Guia Geral (Ocorrências).
+                  </p>
                 </div>
+
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Data Início
+                    {calcResult.regra.id === 'folga_compensativa_ferias'
+                      ? 'Data da Folga / Início *'
+                      : 'Data da Falta / Início *'}
                   </label>
                   <input
                     type="date"
@@ -708,7 +832,7 @@ export function GuiaFaltasPanel({
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Data Fim ({dias} dia(s))
+                    Data Fim (opcional · {dias} dia(s))
                   </label>
                   <input
                     type="date"
@@ -717,28 +841,321 @@ export function GuiaFaltasPanel({
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
                   />
                 </div>
+
+                {/* Assistente Inteligente de Cálculo SEE-MG */}
+                <div className="sm:col-span-2 rounded-xl border border-orange-200 bg-orange-50/40 p-4 space-y-3">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="space-y-0.5">
+                      <div className="flex items-center gap-1.5 text-xs font-bold text-orange-950">
+                        <Calculator className="w-4 h-4 text-[#F37021]" />
+                        Assistente de Cálculo · {calcResult.regra.tipoLabel}
+                      </div>
+                      <p className="text-[11px] text-orange-900/80">
+                        {calcResult.regra.descricaoCalculo}
+                      </p>
+                    </div>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-white border border-orange-200 text-orange-900">
+                      {REGRAS_GERAIS_FALTAS.observacaoGeral}
+                    </span>
+                  </div>
+
+                  {/* AULAS_NO_DIA / DURACAO_MODULO (CASCATA) */}
+                  {(calcResult.regra.modoCalculo === 'AULAS_NO_DIA' ||
+                    calcResult.regra.modoCalculo === 'DURACAO_MODULO') && (
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                            {calcResult.regra.modoCalculo === 'AULAS_NO_DIA'
+                              ? 'Aulas no dia da falta (h/a) *'
+                              : 'Duração do módulo (h/a) *'}
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            step="0.5"
+                            placeholder="Ex: 4"
+                            value={
+                              calcResult.regra.modoCalculo === 'AULAS_NO_DIA'
+                                ? qtdAulasDia
+                                : qtdHorasModulo
+                            }
+                            onChange={(e) => {
+                              if (calcResult.regra.modoCalculo === 'AULAS_NO_DIA') {
+                                setQtdAulasDia(e.target.value);
+                              } else {
+                                setQtdHorasModulo(e.target.value);
+                              }
+                            }}
+                            className="w-full px-2.5 py-1.5 text-sm font-mono border border-slate-300 rounded-lg bg-white"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <p className="text-[11px] font-semibold text-slate-700 mb-1.5">
+                          Aulas disponíveis por função (ordem de desconto:{' '}
+                          {calcResult.regra.ordemDesconto
+                            .map((b) => BUCKET_LABELS[b])
+                            .join(' → ')}
+                          )
+                        </p>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                          {calcResult.regra.ordemDesconto.map((bucket) => (
+                            <div key={bucket}>
+                              <label className="block text-[10.5px] font-medium text-slate-600 mb-1">
+                                {BUCKET_LABELS[bucket]} (h/a)
+                              </label>
+                              <input
+                                type="number"
+                                min={0}
+                                step="1"
+                                placeholder="0"
+                                value={saldosCascata[bucket] ?? ''}
+                                onChange={(e) =>
+                                  setSaldosCascata((p) => ({ ...p, [bucket]: e.target.value }))
+                                }
+                                className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg bg-white"
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* PROPORCIONAL_30 (CASCATA Regente Turma ou SEPARADO Greve/Licença/TRE) */}
+                  {calcResult.regra.modoCalculo === 'PROPORCIONAL_30' && (
+                    <div className="space-y-2.5">
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                        <div>
+                          <label className="block text-[10.5px] font-medium text-slate-600 mb-1">
+                            Nº de dias de falta
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={30}
+                            value={dias}
+                            onChange={(e) => setDias(Math.max(1, Number(e.target.value) || 1))}
+                            className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg bg-white"
+                          />
+                        </div>
+                        {(['RB', 'AEC', 'AEJ'] as BucketDesconto[])
+                          .filter((b) => calcResult.regra.ordemDesconto.includes(b))
+                          .map((bucket) => (
+                            <div key={bucket}>
+                              <label className="block text-[10.5px] font-medium text-slate-600 mb-1">
+                                Mensal {BUCKET_LABELS[bucket]} (h/a)
+                              </label>
+                              <input
+                                type="number"
+                                min={0}
+                                step="1"
+                                placeholder="0"
+                                value={cadastrosMensais[bucket] ?? ''}
+                                onChange={(e) =>
+                                  setCadastrosMensais((p) => ({ ...p, [bucket]: e.target.value }))
+                                }
+                                className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg bg-white"
+                              />
+                            </div>
+                          ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Campos obrigatórios do Minas Gerais (Licença Negada/Indeferida) */}
+                  {calcResult.regra.exigeMg && (
+                    <div className="pt-2 border-t border-orange-200/80 grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      <div>
+                        <label className="block text-[10.5px] font-semibold text-slate-700 mb-1">
+                          Data do MG *
+                        </label>
+                        <input
+                          type="date"
+                          required={!manualTextOverride}
+                          value={mgData}
+                          onChange={(e) => {
+                            setFormError(null);
+                            setMgData(e.target.value);
+                          }}
+                          className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10.5px] font-semibold text-slate-700 mb-1">
+                          Página *
+                        </label>
+                        <input
+                          type="text"
+                          required={!manualTextOverride}
+                          placeholder="Ex: 14"
+                          value={mgPagina}
+                          onChange={(e) => {
+                            setFormError(null);
+                            setMgPagina(e.target.value);
+                          }}
+                          className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10.5px] font-semibold text-slate-700 mb-1">
+                          Coluna *
+                        </label>
+                        <input
+                          type="text"
+                          required={!manualTextOverride}
+                          placeholder="Ex: 02"
+                          value={mgColuna}
+                          onChange={(e) => {
+                            setFormError(null);
+                            setMgColuna(e.target.value);
+                          }}
+                          className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg bg-white"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Folga Compensativa / Férias Regulamentares (Tipo 9) */}
+                  {calcResult.regra.exigeDiasRestantes && (
+                    <div className="space-y-2.5">
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                        <div>
+                          <label className="block text-[10.5px] font-semibold text-slate-700 mb-1">
+                            Dias usufruídos *
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={30}
+                            value={dias}
+                            onChange={(e) => setDias(Math.max(1, Number(e.target.value) || 1))}
+                            className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg bg-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10.5px] font-semibold text-slate-700 mb-1">
+                            Dias restantes *
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            max={365}
+                            required={!manualTextOverride}
+                            placeholder="Ex: 5"
+                            value={diasRestantes}
+                            onChange={(e) => {
+                              setFormError(null);
+                              setDiasRestantes(e.target.value);
+                            }}
+                            className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg bg-white"
+                          />
+                        </div>
+                      </div>
+
+                      <div
+                        className={`p-2.5 rounded-lg border text-xs flex items-start gap-2 ${
+                          calcResult.alertaViradaAno
+                            ? 'bg-rose-50 border-rose-300 text-rose-900 font-medium'
+                            : 'bg-amber-50 border-amber-200 text-amber-900'
+                        }`}
+                      >
+                        <AlertTriangle
+                          className={`w-4 h-4 shrink-0 mt-0.5 ${
+                            calcResult.alertaViradaAno ? 'text-rose-700' : 'text-amber-700'
+                          }`}
+                        />
+                        <span>
+                          {calcResult.mensagemViradaAno ||
+                            REGRAS_GERAIS_FALTAS.alertaViradaAnoFerias}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Resumo Automático da Distribuição RB / AEC / AEJ */}
+                  {calcResult.regra.modoDesconto !== 'DIAS' && (
+                    <div className="pt-2.5 border-t border-orange-200/80 space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
+                        {calcResult.detalhes.map((d) => (
+                          <span
+                            key={d.bucket}
+                            className={`px-2 py-1 rounded border ${
+                              d.desconto > 0
+                                ? 'bg-white border-emerald-300 text-emerald-900 font-bold'
+                                : 'bg-white/60 border-slate-200 text-slate-500'
+                            }`}
+                          >
+                            {d.label}: {formatHa(d.desconto)}
+                            {calcResult.regra.modoDesconto === 'SEPARADO' && d.base > 0 && (
+                              <span className="text-[10px] font-normal text-slate-500 ml-1">
+                                ({d.exato.toFixed(2).replace('.', ',')})
+                              </span>
+                            )}
+                          </span>
+                        ))}
+                        <span className="ml-auto px-2.5 py-1 rounded bg-slate-900 text-white font-bold text-[11px]">
+                          Total: {formatHa(calcResult.totalAulasDesconto)}
+                          {calcResult.houveArredondamento && (
+                            <span className="font-normal text-orange-200 ml-1">
+                              (exato {calcResult.totalAulasExatas.toFixed(2).replace('.', ',')})
+                            </span>
+                          )}
+                        </span>
+                      </div>
+
+                      {calcResult.saldosVazios && (
+                        <p className="text-[11px] text-amber-800 flex items-center gap-1">
+                          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                          Informe os valores de {calcResult.regra.ordemDesconto.map((b) => BUCKET_LABELS[b]).join(', ')} para calcular automaticamente a distribuição.
+                        </p>
+                      )}
+                      {!calcResult.saldosVazios && calcResult.naoAlocado > 0 && (
+                        <p className="text-[11px] text-rose-700 font-medium flex items-center gap-1">
+                          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                          Atenção: restaram {formatHa(calcResult.naoAlocado)} sem saldo suficiente
+                          nas funções informadas.
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+
                 <div className="sm:col-span-2">
-                  <div className="flex items-center justify-between mb-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
                     <label className="text-xs font-medium text-slate-700">
-                      Informações Adicionais (Texto Oficial da Guia) *
+                      Redação Oficial da Guia (editável) *
                     </label>
                     <button
                       type="button"
-                      onClick={() =>
-                        setInformacoes(buildTemplateText(motivo, periodoInicio, periodoFim))
-                      }
-                      className="text-[11px] font-semibold text-[#F37021] hover:underline cursor-pointer"
+                      onClick={() => {
+                        setManualTextOverride(false);
+                        setInformacoes(calcResult.textoGerado);
+                      }}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#F37021] hover:underline cursor-pointer"
                     >
-                      Aplicar modelo do motivo
+                      <Sparkles className="w-3 h-3" />
+                      Regerar redação oficial
                     </button>
                   </div>
                   <textarea
                     rows={3}
                     required
                     value={informacoes}
-                    onChange={(e) => setInformacoes(e.target.value)}
+                    onChange={(e) => {
+                      setManualTextOverride(true);
+                      setInformacoes(e.target.value);
+                    }}
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
                   />
+                  {manualTextOverride && (
+                    <p className="mt-1 text-[10.5px] text-slate-500">
+                      Edição manual ativa — alterações nos campos acima não sobrescreverão o texto
+                      até clicar em &ldquo;Regerar redação oficial&rdquo;.
+                    </p>
+                  )}
                 </div>
               </div>
 

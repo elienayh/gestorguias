@@ -2019,4 +2019,120 @@ export function registerExtendedRoutes(app: Express) {
       res.status(500).json({ error: 'Erro ao consultar autenticidade do documento.' });
     }
   });
+
+  // ============================================================================
+  // PERSISTÊNCIA DOS CÓDIGOS DAS VERBAS (TAXADOR SRE / ADMIN_SRE)
+  // ============================================================================
+  const saveCodigosVerba = (tableName: 'guias_qi' | 'guias_ocorrencia'): RequestHandler => async (
+    req: AuthRequest,
+    res,
+  ) => {
+    try {
+      const user = req.authUser!;
+      const { id } = req.params;
+      const updatesMap = req.body?.codigosPorServidor;
+
+      if (!updatesMap || typeof updatesMap !== 'object' || Array.isArray(updatesMap)) {
+        res.status(400).json({ error: 'Informe o mapa codigosPorServidor válido.' });
+        return;
+      }
+
+      const supabase = getSupabaseAdmin();
+      const { data: guia, error: getErr } = await supabase
+        .from(tableName)
+        .select('id, sre_id, servidores')
+        .eq('id', id)
+        .maybeSingle();
+
+      if (getErr && isMissingTableError(getErr)) {
+        res.status(400).json({ error: SCHEMA_UPGRADE_MSG });
+        return;
+      }
+      if (!guia) {
+        res.status(404).json({ error: 'Guia não encontrada.' });
+        return;
+      }
+      if (user.perfil === 'TAXADOR' && user.sre_id && guia.sre_id !== user.sre_id) {
+        res.status(403).json({ error: 'Guia pertence a outra SRE.' });
+        return;
+      }
+
+      const sanitizeCode = (val: unknown): string | undefined => {
+        if (typeof val !== 'string') return undefined;
+        const clean = val.trim().slice(0, 40);
+        return clean || undefined;
+      };
+
+      const rawList = Array.isArray(guia.servidores) ? guia.servidores : [];
+      const nextServidores = rawList.map((srv: Record<string, unknown>, idx: number) => {
+        const keyById = srv.id ? String(srv.id) : '';
+        const keyByMasp = `${String(srv.masp || '').trim()}-${String(srv.adm || '01').trim()}`;
+        const keyByIdx = `idx-${idx}`;
+        const entry =
+          (keyById && updatesMap[keyById]) || updatesMap[keyByMasp] || updatesMap[keyByIdx];
+        if (!entry || typeof entry !== 'object') return srv;
+        const obj = entry as Record<string, unknown>;
+        const codigos = {
+          ...(sanitizeCode(obj.contratoPrincipal)
+            ? { contratoPrincipal: sanitizeCode(obj.contratoPrincipal) }
+            : {}),
+          ...(sanitizeCode(obj.aec) ? { aec: sanitizeCode(obj.aec) } : {}),
+          ...(sanitizeCode(obj.segundaAdmissao)
+            ? { segundaAdmissao: sanitizeCode(obj.segundaAdmissao) }
+            : {}),
+          ...(sanitizeCode(obj.inss) ? { inss: sanitizeCode(obj.inss) } : {}),
+          ...(sanitizeCode(obj.ipsemg) ? { ipsemg: sanitizeCode(obj.ipsemg) } : {}),
+          ...(sanitizeCode(obj.debitoSegundaAdmissao)
+            ? { debitoSegundaAdmissao: sanitizeCode(obj.debitoSegundaAdmissao) }
+            : {}),
+        };
+        return {
+          ...srv,
+          codigos_verba: Object.keys(codigos).length > 0 ? codigos : undefined,
+        };
+      });
+
+      const { data: updated, error: updErr } = await supabase
+        .from(tableName)
+        .update({
+          servidores: nextServidores,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', id)
+        .select('id, servidores, updated_at')
+        .single();
+
+      if (updErr) {
+        console.error('[SAVE_CODIGOS_VERBA_ERROR]', updErr);
+        res.status(500).json({ error: 'Erro ao salvar códigos das verbas.' });
+        return;
+      }
+
+      await recordAuditLog({
+        actor_email: user.email,
+        actor_perfil: user.perfil,
+        acao: 'ATUALIZAR_CODIGOS_VERBA',
+        entidade: tableName,
+        entidade_id: id,
+      });
+
+      res.json({ updated: true, servidores: updated.servidores });
+    } catch (err) {
+      console.error('[SAVE_CODIGOS_VERBA_EXCEPTION]', err);
+      res.status(500).json({ error: 'Erro interno ao salvar códigos das verbas.' });
+    }
+  };
+
+  app.patch(
+    '/api/guias-qi/:id/codigos-verba',
+    requireAuth,
+    requireRole(['TAXADOR', 'ADMIN_SRE']),
+    saveCodigosVerba('guias_qi'),
+  );
+  app.patch(
+    '/api/guias-ocorrencia/:id/codigos-verba',
+    requireAuth,
+    requireRole(['TAXADOR', 'ADMIN_SRE']),
+    saveCodigosVerba('guias_ocorrencia'),
+  );
 }

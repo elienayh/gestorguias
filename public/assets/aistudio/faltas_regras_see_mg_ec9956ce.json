@@ -1,0 +1,189 @@
+{
+  "versao": "1.0.0",
+  "referencia": "SEE-MG - Guia de Faltas e Afastamentos",
+  "regras_gerais": {
+    "informar_natureza_falta": false,
+    "observacao_geral": "NÃO é necessário informar a natureza da falta na guia.",
+    "alerta_virada_ano_ferias": "Não deixar virar folga compensativa de férias regulamentares de um ano para o outro."
+  },
+  "tipos_falta": [
+    {
+      "id": "exercicio_regente_aulas",
+      "titulo": "Exercício (Regente de Aulas)",
+      "codigo_tipo": 1,
+      "tipo_label": "Falta Tipo 1",
+      "painel_destino": "GUIA_FALTA",
+      "unidade": "h/a",
+      "modo_calculo": "AULAS_NO_DIA",
+      "descricao_calculo": "Considera-se a quantidade de aulas no dia da falta.",
+      "modo_desconto": "CASCATA",
+      "ordem_desconto": [
+        "AEC_AEJ",
+        "AEJ",
+        "AEC",
+        "RB"
+      ],
+      "campos_obrigatorios": [
+        "data_falta",
+        "qtd_aulas_dia"
+      ],
+      "template_texto": "{resumo_desconto} de falta exercício referente ao dia {data_falta} – Falta Tipo 1"
+    },
+    {
+      "id": "exercicio_regente_turma",
+      "titulo": "Exercício (Regente de Turma)",
+      "codigo_tipo": 1,
+      "tipo_label": "Falta Tipo 1",
+      "painel_destino": "GUIA_FALTA",
+      "unidade": "h/a",
+      "modo_calculo": "PROPORCIONAL_30",
+      "descricao_calculo": "Cadastro mensal (RB e AEC) dividido por 30 e multiplicado pelo número de dias de falta.",
+      "modo_desconto": "CASCATA",
+      "ordem_desconto": [
+        "AEC",
+        "RB"
+      ],
+      "campos_obrigatorios": [
+        "data_falta",
+        "dias_falta",
+        "cadastro_mensal_rb",
+        "cadastro_mensal_aec"
+      ],
+      "template_texto": "{resumo_desconto} de falta exercício referente ao dia {data_falta} – Falta Tipo 1"
+    },
+    {
+      "id": "greve_com_desconto",
+      "titulo": "Greve com Desconto",
+      "codigo_tipo": 2,
+      "tipo_label": "Falta Tipo 2",
+      "painel_destino": "GUIA_FALTA",
+      "unidade": "h/a",
+      "modo_calculo": "PROPORCIONAL_30",
+      "descricao_calculo": "Cadastro mensal dividido por 30 e multiplicado pelo nº de dias de falta.",
+      "modo_desconto": "SEPARADO",
+      "ordem_desconto": [
+        "RB",
+        "AEC",
+        "AEJ"
+      ],
+      "campos_obrigatorios": [
+        "data_falta",
+        "dias_falta",
+        "cadastro_mensal_rb",
+        "cadastro_mensal_aec",
+        "cadastro_mensal_aej"
+      ],
+      "template_texto": "{resumo_desconto}, referente à Greve feita no dia {data_falta} – Falta Tipo 2"
+    },
+    {
+      "id": "licenca_negada_indeferida",
+      "titulo": "Licença Negada / Indeferida",
+      "codigo_tipo": 1,
+      "tipo_label": "Falta Tipo 1",
+      "painel_destino": "GUIA_FALTA",
+      "unidade": "h/a",
+      "modo_calculo": "PROPORCIONAL_30",
+      "descricao_calculo": "Cadastro mensal dividido por 30 e multiplicado pelos dias da LS Negada/Indeferida.",
+      "modo_desconto": "SEPARADO",
+      "ordem_desconto": [
+        "RB",
+        "AEC",
+        "AEJ"
+      ],
+      "campos_obrigatorios": [
+        "data_falta",
+        "dias_falta",
+        "cadastro_mensal_rb",
+        "cadastro_mensal_aec",
+        "cadastro_mensal_aej",
+        "mg_data",
+        "mg_pagina",
+        "mg_coluna"
+      ],
+      "template_texto": "{resumo_desconto} referente à licença em {data_falta}, negada conf. o MG: {mg_data}, Pág. {mg_pagina}, Cl {mg_coluna} – Falta Tipo 1."
+    },
+    {
+      "id": "faltas_modulo",
+      "titulo": "Faltas de Módulo",
+      "codigo_tipo": 1,
+      "tipo_label": "Falta Tipo 1",
+      "painel_destino": "GUIA_FALTA",
+      "unidade": "h/a",
+      "modo_calculo": "DURACAO_MODULO",
+      "descricao_calculo": "Considera-se a quantidade de horas que durar o módulo.",
+      "modo_desconto": "CASCATA",
+      "ordem_desconto": [
+        "AEJ",
+        "AEC",
+        "RB"
+      ],
+      "campos_obrigatorios": [
+        "data_falta",
+        "qtd_horas_modulo"
+      ],
+      "template_texto": "{resumo_desconto} de Falta exercício referente ao dia {data_falta} – Falta Tipo 1 (reunião de módulo)"
+    },
+    {
+      "id": "eleicao_tre",
+      "titulo": "Eleição (TRE) - Folga Compensativa",
+      "codigo_tipo": 27,
+      "tipo_label": "Falta Tipo 27",
+      "painel_destino": "GUIA_FALTA",
+      "unidade": "h/a",
+      "modo_calculo": "PROPORCIONAL_30",
+      "descricao_calculo": "Cadastro mensal dividido por 30 e multiplicado pelo nº de dias de Folga Compensativa do TRE.",
+      "modo_desconto": "SEPARADO",
+      "ordem_desconto": [
+        "RB",
+        "AEC",
+        "AEJ"
+      ],
+      "campos_obrigatorios": [
+        "data_falta",
+        "dias_falta",
+        "cadastro_mensal_rb",
+        "cadastro_mensal_aec",
+        "cadastro_mensal_aej"
+      ],
+      "template_texto": "{resumo_desconto} referente a Folga Compensativa do TRE usufruída em {data_falta}, Faltas Tipo 27"
+    },
+    {
+      "id": "folga_compensativa_ferias",
+      "titulo": "Folga Compensativa / Férias Regulamentares",
+      "codigo_tipo": 9,
+      "tipo_label": "Falta Tipo 9",
+      "painel_destino": "GUIA_FALTA",
+      "unidade": "dias",
+      "modo_calculo": "DIAS_INTEIROS",
+      "descricao_calculo": "Informado em dias usufruídos, com controle do saldo restante.",
+      "modo_desconto": "DIAS",
+      "ordem_desconto": [],
+      "campos_obrigatorios": [
+        "data_falta",
+        "dias_falta",
+        "dias_restantes"
+      ],
+      "alerta": "Não deixar virar folga compensativa de férias regulamentares de um ano para o outro.",
+      "template_texto": "{dias_falta} dia(s) de falta referente ao dia {data_falta}, usufruída como Folga Compensativa relativa ao retorno antecipado de férias regulamentares, restando-lhe ainda {dias_restantes} dias – Falta Tipo 9"
+    }
+  ],
+  "ocorrencias_guia_geral": [
+    {
+      "id": "retorno_antecipado_ferias",
+      "titulo": "Retorno Antecipado de Férias Regulamentares (ATB / Secretário)",
+      "painel_destino": "GUIA_GERAL",
+      "cargos_aplicaveis": [
+        "ATB",
+        "Secretário"
+      ],
+      "campos_obrigatorios": [
+        "ferias_inicio",
+        "ferias_fim",
+        "data_retorno",
+        "dias_uteis_restantes"
+      ],
+      "alerta": "Não deixar virar folga compensativa de férias regulamentares de um ano para o outro.",
+      "template_texto": "Férias regulamentares de {ferias_inicio} a {ferias_fim}, servidor retornou no dia {data_retorno}, devido à demanda de serviço, restando {dias_uteis_restantes} dias úteis a serem usufruídos posteriormente."
+    }
+  ]
+}

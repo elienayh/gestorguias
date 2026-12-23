@@ -27,6 +27,7 @@ import {
 } from '../types';
 import { GuiaDeQiDocument } from './GuiaDeQiDocument';
 import { StatusLabel } from './StatusLabel';
+import { AfastamentosSection, validateServidoresAfastamentos } from './AfastamentosSection';
 
 interface GuiaQiPanelProps {
   currentUser: AuthorizedUser;
@@ -52,6 +53,7 @@ const emptyServidor = (): ServidorQiItem => ({
   dias: 30,
   informacoes: '',
   componente_curricular: '',
+  historico_afastamentos: [],
 });
 
 const STATUS_TABS: { key: 'TODOS' | GuiaStatus; label: string }[] = [
@@ -131,6 +133,7 @@ export function GuiaQiPanel({
   const [pdfEscolaId, setPdfEscolaId] = useState(currentUser.escola_id || escolas[0]?.id || '');
 
   const [busy, setBusy] = useState(false);
+  const [editorError, setEditorError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null,
   );
@@ -187,6 +190,7 @@ export function GuiaQiPanel({
     setObservacoes('');
     setServidores([emptyServidor()]);
     setShowEditor(true);
+    setEditorError(null);
     setFeedback(null);
   };
 
@@ -202,15 +206,23 @@ export function GuiaQiPanel({
         : [emptyServidor()],
     );
     setShowEditor(true);
+    setEditorError(null);
     setFeedback(null);
   };
 
   const updateServidor = (idx: number, patch: Partial<ServidorQiItem>) => {
+    setEditorError(null);
     setServidores((prev) => prev.map((item, i) => (i === idx ? { ...item, ...patch } : item)));
   };
 
   const handleSaveGuia = async (e: FormEvent) => {
     e.preventDefault();
+    const afError = validateServidoresAfastamentos(servidores);
+    if (afError) {
+      setEditorError(afError);
+      return;
+    }
+    setEditorError(null);
     setBusy(true);
     setFeedback(null);
     try {
@@ -732,6 +744,11 @@ export function GuiaQiPanel({
             </div>
 
             <form onSubmit={handleSaveGuia} className="p-6 overflow-y-auto space-y-6">
+              {editorError && (
+                <div className="p-3 rounded-lg bg-red-50 border border-red-300 text-xs font-semibold text-red-900">
+                  {editorError}
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
@@ -872,21 +889,23 @@ export function GuiaQiPanel({
                         </div>
                         <div>
                           <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                            Sit. Ex / Af
+                            Cód. EX / Cód. AF
                           </label>
                           <div className="grid grid-cols-2 gap-1.5">
                             <input
                               type="text"
                               value={srv.cod_sit_ex}
                               onChange={(e) => updateServidor(idx, { cod_sit_ex: e.target.value })}
-                              placeholder="01"
+                              placeholder="EX: 18"
+                              title="Código Situação Exercício (EX)"
                               className="w-full px-2 py-1.5 text-xs font-mono border border-slate-300 rounded bg-white"
                             />
                             <input
                               type="text"
                               value={srv.cod_sit_af}
                               onChange={(e) => updateServidor(idx, { cod_sit_af: e.target.value })}
-                              placeholder="--"
+                              placeholder="AF: 06"
+                              title="Código Situação Afastamento (AF)"
                               className="w-full px-2 py-1.5 text-xs font-mono border border-slate-300 rounded bg-white"
                             />
                           </div>
@@ -985,6 +1004,13 @@ export function GuiaQiPanel({
                           className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded bg-white"
                         />
                       </div>
+
+                      <AfastamentosSection
+                        afastamentos={srv.historico_afastamentos || []}
+                        onChange={(next) =>
+                          updateServidor(idx, { historico_afastamentos: next })
+                        }
+                      />
                     </div>
                   );
                 })}

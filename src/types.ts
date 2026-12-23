@@ -64,6 +64,15 @@ export interface LinhaAtribuicaoItem {
   turno?: string;
 }
 
+export interface CodigosVerbaCredito {
+  contratoPrincipal?: string;
+  aec?: string;
+  segundaAdmissao?: string;
+  inss?: string;
+  ipsemg?: string;
+  debitoSegundaAdmissao?: string;
+}
+
 export interface ServidorQiItem {
   id: string;
   masp: string;
@@ -86,6 +95,7 @@ export interface ServidorQiItem {
   is_dispensa?: boolean;
   taxacao?: string;
   componente_curricular?: string;
+  codigos_verba?: CodigosVerbaCredito;
 }
 
 export interface SignatureStamp {

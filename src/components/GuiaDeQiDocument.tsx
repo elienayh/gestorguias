@@ -7,6 +7,8 @@ import {
   ChevronRight,
   Copy,
   Download,
+  Eye,
+  EyeOff,
   FileText,
   HelpCircle,
   Printer,
@@ -23,6 +25,10 @@ import QRCode from 'qrcode';
 import html2pdf from 'html2pdf.js';
 import { apiFetch } from '../lib/api';
 import { CurrencyInput } from './CurrencyInput';
+import {
+  formatVerbaComDescricao,
+  lookupVerbaSisap,
+} from '../utils/verbasSisapLookup';
 import {
   DEFAULT_TAXAS_GLOBAIS,
   TABELA_CARGA_HORARIA_MAGISTERIO_LIST,
@@ -302,6 +308,18 @@ export function GuiaDeQiDocument({
   const [calcMasp, setCalcMasp] = useState<Record<string, string>>({});
   const [calcAdm, setCalcAdm] = useState<Record<string, string>>({});
   const [calcObservacao, setCalcObservacao] = useState<Record<string, string>>({});
+  const [calcCodVerbaPrincipal, setCalcCodVerbaPrincipal] = useState<Record<string, string>>({});
+  const [calcCodVerbaAec, setCalcCodVerbaAec] = useState<Record<string, string>>({});
+  const [calcCodVerbaSegunda, setCalcCodVerbaSegunda] = useState<Record<string, string>>({});
+  const [calcCodVerbaInss, setCalcCodVerbaInss] = useState<Record<string, string>>({});
+  const [calcCodVerbaIpsemg, setCalcCodVerbaIpsemg] = useState<Record<string, string>>({});
+  const [calcCodVerbaDebitoSegunda, setCalcCodVerbaDebitoSegunda] = useState<Record<string, string>>({});
+  const [expandedInfoRows, setExpandedInfoRows] = useState<Record<string, boolean>>({});
+  const [savingVerbas, setSavingVerbas] = useState(false);
+  const [verbasFeedback, setVerbasFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   // Carrega taxas globais anuais e faixas INSS do banco (fallback automático para 2026)
   useEffect(() => {
@@ -369,6 +387,30 @@ export function GuiaDeQiDocument({
     setCalcMasp((p) => ({ ...p, [key]: srv.masp || '' }));
     setCalcAdm((p) => ({ ...p, [key]: srv.adm || '01' }));
     setCalcObservacao((p) => ({ ...p, [key]: forceReset ? '' : p[key] ?? '' }));
+    setCalcCodVerbaPrincipal((p) => ({
+      ...p,
+      [key]: forceReset ? '' : p[key] ?? srv.codigos_verba?.contratoPrincipal ?? '',
+    }));
+    setCalcCodVerbaAec((p) => ({
+      ...p,
+      [key]: forceReset ? '' : p[key] ?? srv.codigos_verba?.aec ?? '',
+    }));
+    setCalcCodVerbaSegunda((p) => ({
+      ...p,
+      [key]: forceReset ? '' : p[key] ?? srv.codigos_verba?.segundaAdmissao ?? '',
+    }));
+    setCalcCodVerbaInss((p) => ({
+      ...p,
+      [key]: forceReset ? '' : p[key] ?? srv.codigos_verba?.inss ?? '',
+    }));
+    setCalcCodVerbaIpsemg((p) => ({
+      ...p,
+      [key]: forceReset ? '' : p[key] ?? srv.codigos_verba?.ipsemg ?? '',
+    }));
+    setCalcCodVerbaDebitoSegunda((p) => ({
+      ...p,
+      [key]: forceReset ? '' : p[key] ?? srv.codigos_verba?.debitoSegundaAdmissao ?? '',
+    }));
   };
 
   const handleToggleServerForCalc = (srv: ServidorQiItem) => {
@@ -510,7 +552,71 @@ export function GuiaDeQiDocument({
       debitoSegundaAdmissao,
       totalDebitos,
       valorLiquido,
+      codVerbaPrincipal: (
+        calcCodVerbaPrincipal[key] ?? srv.codigos_verba?.contratoPrincipal ?? ''
+      ).trim(),
+      codVerbaAec: (calcCodVerbaAec[key] ?? srv.codigos_verba?.aec ?? '').trim(),
+      codVerbaSegunda: (
+        calcCodVerbaSegunda[key] ?? srv.codigos_verba?.segundaAdmissao ?? ''
+      ).trim(),
+      codVerbaInss: (calcCodVerbaInss[key] ?? srv.codigos_verba?.inss ?? '').trim(),
+      codVerbaIpsemg: (calcCodVerbaIpsemg[key] ?? srv.codigos_verba?.ipsemg ?? '').trim(),
+      codVerbaDebitoSegunda: (
+        calcCodVerbaDebitoSegunda[key] ?? srv.codigos_verba?.debitoSegundaAdmissao ?? ''
+      ).trim(),
     };
+  };
+
+  const handleSaveCodigosVerba = async () => {
+    setSavingVerbas(true);
+    setVerbasFeedback(null);
+    try {
+      const codigosPorServidor: Record<
+        string,
+        {
+          contratoPrincipal?: string;
+          aec?: string;
+          segundaAdmissao?: string;
+          inss?: string;
+          ipsemg?: string;
+          debitoSegundaAdmissao?: string;
+        }
+      > = {};
+      servidores.forEach((srv, idx) => {
+        const key = serverKey(srv, idx);
+        const cp = (calcCodVerbaPrincipal[key] ?? srv.codigos_verba?.contratoPrincipal ?? '').trim();
+        const aec = (calcCodVerbaAec[key] ?? srv.codigos_verba?.aec ?? '').trim();
+        const seg = (calcCodVerbaSegunda[key] ?? srv.codigos_verba?.segundaAdmissao ?? '').trim();
+        const inss = (calcCodVerbaInss[key] ?? srv.codigos_verba?.inss ?? '').trim();
+        const ipsemg = (calcCodVerbaIpsemg[key] ?? srv.codigos_verba?.ipsemg ?? '').trim();
+        const debSeg = (
+          calcCodVerbaDebitoSegunda[key] ?? srv.codigos_verba?.debitoSegundaAdmissao ?? ''
+        ).trim();
+        codigosPorServidor[srv.id || key] = {
+          ...(cp ? { contratoPrincipal: cp } : {}),
+          ...(aec ? { aec } : {}),
+          ...(seg ? { segundaAdmissao: seg } : {}),
+          ...(inss ? { inss } : {}),
+          ...(ipsemg ? { ipsemg } : {}),
+          ...(debSeg ? { debitoSegundaAdmissao: debSeg } : {}),
+        };
+        codigosPorServidor[`${(srv.masp || '').trim()}-${(srv.adm || '01').trim()}`] =
+          codigosPorServidor[srv.id || key];
+        codigosPorServidor[`idx-${idx}`] = codigosPorServidor[srv.id || key];
+      });
+      await apiFetch(`/api/guias-${tipoSlug}/${guia.id}/codigos-verba`, {
+        method: 'PATCH',
+        body: JSON.stringify({ codigosPorServidor }),
+      });
+      setVerbasFeedback({ type: 'success', text: 'Códigos das verbas salvos na guia.' });
+    } catch (err: unknown) {
+      setVerbasFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Erro ao salvar códigos das verbas.',
+      });
+    } finally {
+      setSavingVerbas(false);
+    }
   };
 
   const selectedServersEntries = useMemo(() => {
@@ -550,6 +656,8 @@ export function GuiaDeQiDocument({
     if (!docRef.current) return;
     setExportingPdf(true);
     try {
+      // Aguarda renderização para exibir informações adicionais ocultas no PDF
+      await new Promise((resolve) => setTimeout(resolve, 90));
       const filename = `${flowType}_${guia.numero_lote}_${guia.mes_referencia}.pdf`.replace(
         /[^a-zA-Z0-9._-]/g,
         '_',
@@ -859,7 +967,39 @@ export function GuiaDeQiDocument({
                         04 · Sit. Af.
                       </th>
                       <th className="px-2.5 py-2.5 text-left font-bold">
-                        05 · Informações Adicionais / Atribuição / Afastamentos
+                        <div className="flex items-center justify-between gap-2">
+                          <span>05 · Informações Adicionais / Atribuição / Afastamentos</span>
+                          {groupedRows.some((r) => !r.isAfastamentoRow && Boolean(r.infoAdicional)) && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                const targetRows = groupedRows.filter(
+                                  (r) => !r.isAfastamentoRow && Boolean(r.infoAdicional),
+                                );
+                                const allOpen = targetRows.every((r) => expandedInfoRows[r.rowKey]);
+                                const next: Record<string, boolean> = {};
+                                targetRows.forEach((r) => {
+                                  next[r.rowKey] = !allOpen;
+                                });
+                                setExpandedInfoRows(next);
+                              }}
+                              className="no-print inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/15 hover:bg-white/25 text-[9.5px] font-semibold uppercase tracking-wide text-white cursor-pointer shrink-0"
+                            >
+                              {groupedRows
+                                .filter((r) => !r.isAfastamentoRow && Boolean(r.infoAdicional))
+                                .every((r) => expandedInfoRows[r.rowKey]) ? (
+                                <>
+                                  <EyeOff className="w-3 h-3" /> Ocultar todas
+                                </>
+                              ) : (
+                                <>
+                                  <Eye className="w-3 h-3" /> Exibir todas
+                                </>
+                              )}
+                            </button>
+                          )}
+                        </div>
                       </th>
                     </tr>
                   </thead>
@@ -932,13 +1072,247 @@ export function GuiaDeQiDocument({
                             </>
                           )}
                           <td className="border-r border-slate-300 px-2 py-2 text-center font-mono">
-                            {row.cod_sit_ex || '-'}
+                            {row.isAfastamentoRow ? (
+                              <span className="text-[9.5px] font-bold text-amber-800 uppercase">
+                                SUB
+                              </span>
+                            ) : (
+                              row.cod_sit_ex || '-'
+                            )}
                           </td>
-                          <td className="border-r border-slate-300 px-2 py-2 text-center font-mono">
+                          <td
+                            className={`border-r border-slate-300 px-2 py-2 text-center font-mono ${
+                              row.isAfastamentoRow ? 'font-bold text-amber-900' : ''
+                            }`}
+                          >
                             {row.cod_sit_af || '-'}
                           </td>
                           <td className="px-2.5 py-2 whitespace-pre-line font-mono text-[11px] leading-relaxed text-slate-800">
-                            {row.infoAdicional}
+                            {row.isAfastamentoRow ? (
+                              <div className="space-y-0.5 text-amber-950">
+                                <span className="font-bold">
+                                  Afastamento {row.afSeq}: {row.startFormatted} a{' '}
+                                  {row.endFormatted}
+                                </span>
+                                <span className="block text-[10.5px] text-slate-700">
+                                  Motivo: {row.motivoText || 'Não informado'}
+                                </span>
+                              </div>
+                            ) : (
+                              <div className="space-y-1">
+                                {Boolean(row.infoAdicional) && (() => {
+                                  const isInfoOpen = Boolean(expandedInfoRows[row.rowKey]) || exportingPdf;
+                                  return (
+                                    <div>
+                                      {!exportingPdf && (
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            setExpandedInfoRows((prev) => ({
+                                              ...prev,
+                                              [row.rowKey]: !prev[row.rowKey],
+                                            }));
+                                          }}
+                                          className="no-print inline-flex items-center gap-1 px-2 py-0.5 rounded border border-slate-300 bg-slate-50 hover:bg-slate-100 text-[10px] font-sans font-semibold text-slate-700 cursor-pointer transition-colors"
+                                        >
+                                          {expandedInfoRows[row.rowKey] ? (
+                                            <>
+                                              <EyeOff className="w-3 h-3 text-slate-500" />
+                                              Ocultar detalhes
+                                            </>
+                                          ) : (
+                                            <>
+                                              <Eye className="w-3 h-3 text-[#18375B]" />
+                                              Exibir detalhes
+                                            </>
+                                          )}
+                                        </button>
+                                      )}
+                                      <div
+                                        className={`${
+                                          isInfoOpen ? 'block mt-1' : 'hidden print:block'
+                                        }`}
+                                      >
+                                        {row.infoAdicional}
+                                      </div>
+                                    </div>
+                                  );
+                                })()}
+                                {(() => {
+                                  const rawSrv = row.rawSrv as ServidorQiItem | undefined;
+                                  const k = rawSrv ? serverKey(rawSrv) : '';
+                                  const hasCalc = Boolean(isSelected && rawSrv && k);
+                                  const metrics = hasCalc ? computeServerMetrics(rawSrv!, k) : null;
+
+                                  const cp = (
+                                    (k ? calcCodVerbaPrincipal[k] : undefined) ??
+                                    rawSrv?.codigos_verba?.contratoPrincipal ??
+                                    ''
+                                  ).trim();
+                                  const aec = (
+                                    (k ? calcCodVerbaAec[k] : undefined) ??
+                                    rawSrv?.codigos_verba?.aec ??
+                                    ''
+                                  ).trim();
+                                  const seg = (
+                                    (k ? calcCodVerbaSegunda[k] : undefined) ??
+                                    rawSrv?.codigos_verba?.segundaAdmissao ??
+                                    ''
+                                  ).trim();
+                                  const inss = (
+                                    (k ? calcCodVerbaInss[k] : undefined) ??
+                                    rawSrv?.codigos_verba?.inss ??
+                                    ''
+                                  ).trim();
+                                  const ipsemg = (
+                                    (k ? calcCodVerbaIpsemg[k] : undefined) ??
+                                    rawSrv?.codigos_verba?.ipsemg ??
+                                    ''
+                                  ).trim();
+                                  const debSeg = (
+                                    (k ? calcCodVerbaDebitoSegunda[k] : undefined) ??
+                                    rawSrv?.codigos_verba?.debitoSegundaAdmissao ??
+                                    ''
+                                  ).trim();
+
+                                  const rawItems: Array<{
+                                    key: string;
+                                    label: string;
+                                    code: string;
+                                    kind: 'credit' | 'debit';
+                                    valor?: number;
+                                  }> = [
+                                    {
+                                      key: 'cp',
+                                      label: 'Contrato Principal',
+                                      code: cp,
+                                      kind: 'credit',
+                                      valor: metrics?.valorContratoPrincipal,
+                                    },
+                                    {
+                                      key: 'aec',
+                                      label: 'Adicional Exigência (AEC)',
+                                      code: aec,
+                                      kind: 'credit',
+                                      valor: metrics?.valorAdicionalCurricular,
+                                    },
+                                    {
+                                      key: 'seg',
+                                      label: '2ª Admissão',
+                                      code: seg,
+                                      kind: 'credit',
+                                      valor: metrics?.valorSegundaAdmissao,
+                                    },
+                                    {
+                                      key: 'inss',
+                                      label: 'INSS (Progressivo)',
+                                      code: inss,
+                                      kind: 'debit',
+                                      valor: metrics?.descontoINSS,
+                                    },
+                                    {
+                                      key: 'ipsemg',
+                                      label: `IPSEMG (${Number(taxasGlobais.aliquotaIpsemg)
+                                        .toFixed(1)
+                                        .replace('.', ',')}%)`,
+                                      code: ipsemg,
+                                      kind: 'debit',
+                                      valor: metrics?.descontoIpsemg,
+                                    },
+                                    {
+                                      key: 'debSeg',
+                                      label: 'Débito 2ª Admissão',
+                                      code: debSeg,
+                                      kind: 'debit',
+                                      valor: metrics?.debitoSegundaAdmissao,
+                                    },
+                                  ];
+
+                                  const entries = rawItems
+                                    .filter((e) => Boolean(e.code) || (metrics && (e.valor ?? 0) > 0))
+                                    .map((e) => ({
+                                      ...e,
+                                      info: e.code ? lookupVerbaSisap(e.code) : null,
+                                    }));
+
+                                  if (entries.length === 0 && !metrics) return null;
+
+                                  const hasMismatch = entries.some(
+                                    (e) =>
+                                      (e.kind === 'credit' && e.info?.tipo === 'DESCONTO') ||
+                                      (e.kind === 'debit' && e.info?.tipo === 'VANTAGEM'),
+                                  );
+
+                                  return (
+                                    <div
+                                      className={`text-[9.5px] font-mono tabular-nums px-2 py-1.5 rounded border space-y-0.5 ${
+                                        hasMismatch
+                                          ? 'bg-red-50/80 border-red-300'
+                                          : 'bg-white/95 border-slate-300'
+                                      }`}
+                                    >
+                                      {entries.map((e) => {
+                                        const isMismatch =
+                                          (e.kind === 'credit' && e.info?.tipo === 'DESCONTO') ||
+                                          (e.kind === 'debit' && e.info?.tipo === 'VANTAGEM');
+                                        const colorClass =
+                                          e.kind === 'credit'
+                                            ? 'text-emerald-800'
+                                            : 'text-red-700';
+                                        return (
+                                          <div
+                                            key={e.key}
+                                            className={`flex items-start justify-between gap-2 leading-snug ${colorClass}`}
+                                          >
+                                            <div className="min-w-0 break-words">
+                                              {e.code ? (
+                                                <>
+                                                  <span className="font-bold">[{e.code}]</span>{' '}
+                                                  <span>{e.info ? e.info.descricao : e.label}</span>
+                                                </>
+                                              ) : (
+                                                <span>{e.label}</span>
+                                              )}
+                                              {isMismatch && e.info && (
+                                                <span className="ml-1 font-sans font-bold uppercase text-[8px] text-red-700">
+                                                  ({e.info.tipo})
+                                                </span>
+                                              )}
+                                            </div>
+                                            {e.valor !== undefined && (
+                                              <span className="font-bold shrink-0 whitespace-nowrap">
+                                                {e.kind === 'debit' ? '- ' : '+ '}
+                                                {formatCurrency(e.valor)}
+                                              </span>
+                                            )}
+                                          </div>
+                                        );
+                                      })}
+
+                                      {metrics && (
+                                        <div className="border-t border-dashed border-slate-300 pt-1 mt-1 space-y-0.5">
+                                          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[9px]">
+                                            <span className="text-emerald-800 font-semibold">
+                                              Créditos: {formatCurrency(metrics.totalCreditos)}
+                                            </span>
+                                            <span className="text-red-700 font-semibold">
+                                              Débitos: {formatCurrency(metrics.totalDebitos)}
+                                            </span>
+                                          </div>
+                                          <div className="flex items-center justify-between gap-2 text-[10px] font-extrabold text-emerald-950">
+                                            <span>TOTAL LÍQUIDO:</span>
+                                            <span className="whitespace-nowrap">
+                                              {formatCurrency(metrics.valorLiquido)}
+                                            </span>
+                                          </div>
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })()}
+                              </div>
+                            )}
                           </td>
                         </tr>
                       );
@@ -1809,77 +2183,263 @@ export function GuiaDeQiDocument({
                           {/* Créditos / Débitos / Líquido */}
                           <div className="pt-2 border-t border-black space-y-3">
                             <div>
-                              <p className="text-[9.5px] font-black text-emerald-800 uppercase tracking-widest mb-1">
-                                Créditos e Verbas:
-                              </p>
-                              <div className="space-y-1 pl-1 text-[10.5px] font-mono tabular-nums">
-                                <div className="flex justify-between">
-                                  <span className="text-slate-600">
-                                    Contrato Principal (
-                                    {activeCalc.contractType === 'Magistério'
-                                      ? `${activeCalc.aulasPagasNoPeriodo} h/a • ${activeCalc.diasTrabalhados}d`
-                                      : `${activeCalc.diasTrabalhados}d`}
-                                    )
-                                  </span>
-                                  <span className="font-bold">
-                                    {formatCurrency(activeCalc.valorContratoPrincipal)}
-                                  </span>
-                                </div>
-                                <div className="flex justify-between">
-                                  <span className="text-slate-600">
-                                    Adicional Exigência (AEC)
-                                  </span>
-                                  <span className="font-bold">
-                                    {formatCurrency(activeCalc.valorAdicionalCurricular)}
-                                  </span>
-                                </div>
-                                <div className="flex justify-between">
-                                  <span className="text-slate-600">Contrato 2ª Admissão</span>
-                                  <span className="font-bold">
-                                    {formatCurrency(activeCalc.valorSegundaAdmissao)}
-                                  </span>
-                                </div>
-                                <div className="flex justify-between border-t border-dashed border-black/30 pt-1 font-extrabold text-slate-900">
-                                  <span>TOTAL CRÉDITOS:</span>
-                                  <span>{formatCurrency(activeCalc.totalCreditos)}</span>
-                                </div>
+                              <div className="flex items-center justify-between gap-2 mb-1.5">
+                                <p className="text-[9.5px] font-black text-emerald-800 uppercase tracking-widest">
+                                  Créditos e Verbas:
+                                </p>
+                                {isTaxadorOrAdmin && (
+                                  <button
+                                    type="button"
+                                    disabled={savingVerbas}
+                                    onClick={handleSaveCodigosVerba}
+                                    className="no-print text-[9px] font-bold uppercase tracking-wide px-2 py-0.5 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-300 cursor-pointer disabled:opacity-60"
+                                  >
+                                    {savingVerbas ? 'Salvando...' : 'Salvar Códigos'}
+                                  </button>
+                                )}
                               </div>
-                            </div>
+                              {verbasFeedback && (
+                                <p
+                                  className={`no-print text-[9.5px] font-semibold mb-1.5 px-2 py-1 rounded border ${
+                                    verbasFeedback.type === 'success'
+                                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                      : 'bg-red-50 text-red-800 border-red-200'
+                                  }`}
+                                >
+                                  {verbasFeedback.text}
+                                </p>
+                              )}
+                              {(() => {
+                                const renderVerbaRow = ({
+                                  kind,
+                                  fallbackLabel,
+                                  valor,
+                                  codigo,
+                                  onChange,
+                                  placeholder,
+                                }: {
+                                  kind: 'credit' | 'debit';
+                                  fallbackLabel: string;
+                                  valor: number;
+                                  codigo: string;
+                                  onChange: (val: string) => void;
+                                  placeholder: string;
+                                }) => {
+                                  const trimmed = codigo.trim();
+                                  const info = trimmed ? lookupVerbaSisap(trimmed) : null;
+                                  const isMismatch =
+                                    (kind === 'credit' && info?.tipo === 'DESCONTO') ||
+                                    (kind === 'debit' && info?.tipo === 'VANTAGEM');
+                                  const badgeClass =
+                                    info?.tipo === 'VANTAGEM'
+                                      ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                                      : info?.tipo === 'DESCONTO'
+                                        ? 'bg-red-100 text-red-900 border-red-400'
+                                        : info?.tipo === 'PATRONAL'
+                                          ? 'bg-sky-50 text-sky-800 border-sky-300'
+                                          : 'bg-slate-100 text-slate-700 border-slate-300';
+                                  const focusBorder =
+                                    kind === 'debit'
+                                      ? 'border-red-200 focus:border-red-600'
+                                      : 'border-slate-300 focus:border-emerald-700';
 
-                            <div>
-                              <p className="text-[9.5px] font-black text-red-800 uppercase tracking-widest mb-1">
-                                Débitos e Descontos:
-                              </p>
-                              <div className="space-y-1 pl-1 text-[10.5px] font-mono tabular-nums text-red-800">
-                                <div className="flex justify-between">
-                                  <span>INSS (Progressivo)</span>
-                                  <span className="font-bold">
-                                    {formatCurrency(activeCalc.descontoINSS)}
-                                  </span>
-                                </div>
-                                <div className="flex justify-between">
-                                  <span>
-                                    IPSEMG (
-                                    {Number(taxasGlobais.aliquotaIpsemg)
-                                      .toFixed(1)
-                                      .replace('.', ',')}
-                                    %)
-                                  </span>
-                                  <span className="font-bold">
-                                    {formatCurrency(activeCalc.descontoIpsemg)}
-                                  </span>
-                                </div>
-                                <div className="flex justify-between">
-                                  <span>Débito 2ª Admissão</span>
-                                  <span className="font-bold">
-                                    {formatCurrency(activeCalc.debitoSegundaAdmissao)}
-                                  </span>
-                                </div>
-                                <div className="flex justify-between border-t border-dashed border-red-900/30 pt-1 font-extrabold text-red-950">
-                                  <span>TOTAL DÉBITOS:</span>
-                                  <span>{formatCurrency(activeCalc.totalDebitos)}</span>
-                                </div>
-                              </div>
+                                  return (
+                                    <div className="space-y-0.5">
+                                      <div className="flex items-start justify-between gap-2">
+                                        {info ? (
+                                          <div className="flex items-start gap-1.5 flex-wrap leading-tight min-w-0 flex-1 font-sans">
+                                            <span
+                                              className={`shrink-0 px-1 py-0.5 rounded border text-[8px] font-bold uppercase tracking-wide ${badgeClass}`}
+                                            >
+                                              {info.tipo}
+                                            </span>
+                                            <span
+                                              className={`text-[9.5px] font-semibold break-words min-w-0 flex-1 ${
+                                                isMismatch
+                                                  ? 'text-red-900'
+                                                  : kind === 'debit'
+                                                    ? 'text-red-900'
+                                                    : 'text-slate-800'
+                                              }`}
+                                            >
+                                              <span className="hidden print:inline font-mono text-[8.5px] mr-1">
+                                                [{trimmed}]
+                                              </span>
+                                              {info.descricao}
+                                            </span>
+                                          </div>
+                                        ) : (
+                                          <span
+                                            className={
+                                              kind === 'debit' ? 'text-red-800' : 'text-slate-600'
+                                            }
+                                          >
+                                            {fallbackLabel}
+                                            {trimmed && (
+                                              <span className="hidden print:inline font-mono text-[8.5px] ml-1">
+                                                [Cód. {trimmed}]
+                                              </span>
+                                            )}
+                                          </span>
+                                        )}
+                                        <span className="font-bold shrink-0">
+                                          {formatCurrency(valor)}
+                                        </span>
+                                      </div>
+                                      <input
+                                        type="text"
+                                        maxLength={40}
+                                        value={codigo}
+                                        onChange={(e) => {
+                                          setVerbasFeedback(null);
+                                          onChange(e.target.value);
+                                        }}
+                                        placeholder={placeholder}
+                                        className={`no-print w-full bg-white border rounded px-1.5 py-0.5 text-[9.5px] font-mono text-slate-700 focus:outline-none ${
+                                          isMismatch
+                                            ? 'border-red-500 bg-red-50/40 focus:border-red-600'
+                                            : focusBorder
+                                        }`}
+                                      />
+                                      {isMismatch && info && (
+                                        <p className="no-print flex items-center gap-1 font-sans text-[8.5px] font-bold text-red-700 leading-tight">
+                                          <AlertTriangle className="w-3 h-3 shrink-0" />
+                                          {kind === 'credit'
+                                            ? 'Atenção: código de DESCONTO informado em um campo de crédito.'
+                                            : 'Atenção: código de VANTAGEM informado em um campo de débito.'}
+                                        </p>
+                                      )}
+                                      {trimmed && !info && (
+                                        <p className="no-print font-sans text-[8.5px] text-slate-500 italic leading-tight">
+                                          Código não localizado na tabela SISAP 2026 (mantido como
+                                          texto livre).
+                                        </p>
+                                      )}
+                                    </div>
+                                  );
+                                };
+
+                                return (
+                                  <>
+                                    <div className="space-y-2 pl-1 text-[10.5px] font-mono tabular-nums">
+                                      {renderVerbaRow({
+                                        kind: 'credit',
+                                        fallbackLabel: `Contrato Principal (${
+                                          activeCalc.contractType === 'Magistério'
+                                            ? `${activeCalc.aulasPagasNoPeriodo} h/a • ${activeCalc.diasTrabalhados}d`
+                                            : `${activeCalc.diasTrabalhados}d`
+                                        })`,
+                                        valor: activeCalc.valorContratoPrincipal,
+                                        codigo: activeCalc.codVerbaPrincipal,
+                                        onChange: (val) =>
+                                          setCalcCodVerbaPrincipal((p) => ({
+                                            ...p,
+                                            [activeEntry.key]: val,
+                                          })),
+                                        placeholder: 'Cód. verba (opcional, ex: 7 ou 400)',
+                                      })}
+
+                                      {renderVerbaRow({
+                                        kind: 'credit',
+                                        fallbackLabel: 'Adicional Exigência (AEC)',
+                                        valor: activeCalc.valorAdicionalCurricular,
+                                        codigo: activeCalc.codVerbaAec,
+                                        onChange: (val) =>
+                                          setCalcCodVerbaAec((p) => ({
+                                            ...p,
+                                            [activeEntry.key]: val,
+                                          })),
+                                        placeholder: 'Cód. verba (opcional, ex: 381)',
+                                      })}
+
+                                      {renderVerbaRow({
+                                        kind: 'credit',
+                                        fallbackLabel: 'Contrato 2ª Admissão',
+                                        valor: activeCalc.valorSegundaAdmissao,
+                                        codigo: activeCalc.codVerbaSegunda,
+                                        onChange: (val) =>
+                                          setCalcCodVerbaSegunda((p) => ({
+                                            ...p,
+                                            [activeEntry.key]: val,
+                                          })),
+                                        placeholder: 'Cód. verba (opcional)',
+                                      })}
+
+                                      <div className="flex justify-between border-t border-dashed border-black/30 pt-1 font-extrabold text-slate-900">
+                                        <span>TOTAL CRÉDITOS:</span>
+                                        <span>{formatCurrency(activeCalc.totalCreditos)}</span>
+                                      </div>
+                                    </div>
+
+                                    <div className="pt-3">
+                                      <div className="flex items-center justify-between gap-2 mb-1.5">
+                                        <p className="text-[9.5px] font-black text-red-800 uppercase tracking-widest">
+                                          Débitos e Descontos:
+                                        </p>
+                                        {isTaxadorOrAdmin && (
+                                          <button
+                                            type="button"
+                                            disabled={savingVerbas}
+                                            onClick={handleSaveCodigosVerba}
+                                            className="no-print text-[9px] font-bold uppercase tracking-wide px-2 py-0.5 rounded bg-red-50 hover:bg-red-100 text-red-900 border border-red-300 cursor-pointer disabled:opacity-60"
+                                          >
+                                            {savingVerbas ? 'Salvando...' : 'Salvar Códigos'}
+                                          </button>
+                                        )}
+                                      </div>
+                                      <div className="space-y-2 pl-1 text-[10.5px] font-mono tabular-nums text-red-800">
+                                        {renderVerbaRow({
+                                          kind: 'debit',
+                                          fallbackLabel: 'INSS (Progressivo)',
+                                          valor: activeCalc.descontoINSS,
+                                          codigo: activeCalc.codVerbaInss,
+                                          onChange: (val) =>
+                                            setCalcCodVerbaInss((p) => ({
+                                              ...p,
+                                              [activeEntry.key]: val,
+                                            })),
+                                          placeholder: 'Cód. verba desconto (opcional, ex: 5811)',
+                                        })}
+
+                                        {renderVerbaRow({
+                                          kind: 'debit',
+                                          fallbackLabel: `IPSEMG (${Number(
+                                            taxasGlobais.aliquotaIpsemg,
+                                          )
+                                            .toFixed(1)
+                                            .replace('.', ',')}%)`,
+                                          valor: activeCalc.descontoIpsemg,
+                                          codigo: activeCalc.codVerbaIpsemg,
+                                          onChange: (val) =>
+                                            setCalcCodVerbaIpsemg((p) => ({
+                                              ...p,
+                                              [activeEntry.key]: val,
+                                            })),
+                                          placeholder: 'Cód. verba desconto (opcional, ex: 5632)',
+                                        })}
+
+                                        {renderVerbaRow({
+                                          kind: 'debit',
+                                          fallbackLabel: 'Débito 2ª Admissão',
+                                          valor: activeCalc.debitoSegundaAdmissao,
+                                          codigo: activeCalc.codVerbaDebitoSegunda,
+                                          onChange: (val) =>
+                                            setCalcCodVerbaDebitoSegunda((p) => ({
+                                              ...p,
+                                              [activeEntry.key]: val,
+                                            })),
+                                          placeholder: 'Cód. verba desconto (opcional)',
+                                        })}
+
+                                        <div className="flex justify-between border-t border-dashed border-red-900/30 pt-1 font-extrabold text-red-950">
+                                          <span>TOTAL DÉBITOS:</span>
+                                          <span>{formatCurrency(activeCalc.totalDebitos)}</span>
+                                        </div>
+                                      </div>
+                                    </div>
+                                  </>
+                                );
+                              })()}
                             </div>
 
                             <div className="bg-emerald-800 text-white p-3 text-center border-2 border-black rounded shadow-sm flex flex-col justify-center items-center">
@@ -1898,6 +2458,17 @@ export function GuiaDeQiDocument({
                           <button
                             type="button"
                             onClick={async () => {
+                              const fmtLinhaVerba = (
+                                fallback: string,
+                                codigo: string,
+                                valor: number,
+                              ) => {
+                                const c = codigo.trim();
+                                const info = c ? lookupVerbaSisap(c) : null;
+                                if (info) return `  [${c}] ${info.descricao}: ${formatCurrency(valor)}`;
+                                if (c) return `  ${fallback} [Cód. ${c}]: ${formatCurrency(valor)}`;
+                                return `  ${fallback}: ${formatCurrency(valor)}`;
+                              };
                               const cargaDet =
                                 activeCalc.contractType === 'Magistério'
                                   ? `Carga Horária: ${activeCalc.aulasSemanais} h/a sem. (RB ${activeCalc.aulasSemanais}) | ${activeCalc.aulasMensais} h/a mensais | Apurado: ${activeCalc.aulasPagasNoPeriodo} h/a\n`
@@ -1911,15 +2482,15 @@ Cargo: ${activeCalc.cargo} | Contrato: ${activeCalc.contractType}
 ${cargaDet}${activeCalc.periodoOriginalQI ? `Período no QI: ${activeCalc.periodoOriginalQI}\n` : ''}Base de Cálculo: ${activeCalc.periodoBase} (${activeCalc.diasTrabalhados}d)
 -----------------------------------------
 CRÉDITOS:
-  Contrato Principal: ${formatCurrency(activeCalc.valorContratoPrincipal)}
-  Adicional Exigência (AEC): ${formatCurrency(activeCalc.valorAdicionalCurricular)}
-  2ª Admissão: ${formatCurrency(activeCalc.valorSegundaAdmissao)}
+${fmtLinhaVerba('Contrato Principal', activeCalc.codVerbaPrincipal, activeCalc.valorContratoPrincipal)}
+${fmtLinhaVerba('Adicional Exigência (AEC)', activeCalc.codVerbaAec, activeCalc.valorAdicionalCurricular)}
+${fmtLinhaVerba('2ª Admissão', activeCalc.codVerbaSegunda, activeCalc.valorSegundaAdmissao)}
   TOTAL CRÉDITOS: ${formatCurrency(activeCalc.totalCreditos)}
 
 DÉBITOS:
-  INSS (Progressivo): ${formatCurrency(activeCalc.descontoINSS)}
-  IPSEMG (${Number(taxasGlobais.aliquotaIpsemg).toFixed(1).replace('.', ',')}%): ${formatCurrency(activeCalc.descontoIpsemg)}
-  Débito 2ª Admissão: ${formatCurrency(activeCalc.debitoSegundaAdmissao)}
+${fmtLinhaVerba('INSS (Progressivo)', activeCalc.codVerbaInss, activeCalc.descontoINSS)}
+${fmtLinhaVerba(`IPSEMG (${Number(taxasGlobais.aliquotaIpsemg).toFixed(1).replace('.', ',')}%)`, activeCalc.codVerbaIpsemg, activeCalc.descontoIpsemg)}
+${fmtLinhaVerba('Débito 2ª Admissão', activeCalc.codVerbaDebitoSegunda, activeCalc.debitoSegundaAdmissao)}
   TOTAL DÉBITOS: ${formatCurrency(activeCalc.totalDebitos)}
 
 VALOR LÍQUIDO A RECEBER: ${formatCurrency(activeCalc.valorLiquido)}
