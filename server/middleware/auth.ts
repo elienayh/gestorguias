@@ -31,6 +31,33 @@ export interface AuthRequest extends Request {
   };
 }
 
+export function formatSupabaseErrorMessage(error: {
+  code?: string;
+  message?: string;
+  hint?: string;
+}): string {
+  const code = error.code || '';
+  const msg = (error.message || '').toLowerCase();
+
+  if (code === 'PGRST205' || code === '42P01' || msg.includes('could not find the table')) {
+    return `Tabela não encontrada no Supabase (${code}). Execute o script supabase/schema.sql no SQL Editor do seu Supabase.`;
+  }
+
+  if (code === '42703' || code === 'PGRST204') {
+    return `Estrutura da tabela desatualizada no Supabase (${code}: ${error.message}). Execute novamente o script supabase/schema.sql no SQL Editor.`;
+  }
+
+  if (msg.includes('invalid api key') || msg.includes('jwt') || code === 'PGRST301') {
+    return 'Chave SUPABASE_SERVICE_ROLE_KEY inválida ou incompatível com o projeto Supabase.';
+  }
+
+  if (code === '42501' || msg.includes('row-level security')) {
+    return 'Permissão bloqueada por RLS no Supabase. Verifique se SUPABASE_SERVICE_ROLE_KEY usa a chave service_role (e não a anon public).';
+  }
+
+  return `Erro no Supabase (${code || 'DB'}): ${error.message || 'verifique o schema e as chaves.'}`;
+}
+
 export async function recordAuditLog(params: {
   actor_email: string;
   actor_perfil: string;
@@ -115,7 +142,9 @@ export async function requireAuth(
       avatar_url: googleAvatar,
     };
 
-    // Look up user in authorized_users
+    const configuredAdmins = getConfiguredAdminEmails();
+    const isDesignatedSuperAdmin = configuredAdmins.includes(googleEmail);
+
     const { data: existingUser, error: lookupError } = await supabase
       .from('authorized_users')
       .select('*')
@@ -126,17 +155,17 @@ export async function requireAuth(
       console.error('[AUTH_LOOKUP_ERROR]', lookupError);
       res.status(500).json({
         error: 'DB_ERROR',
-        message: 'Erro ao consultar permissões do usuário no Supabase.',
+        message: formatSupabaseErrorMessage(lookupError),
       });
       return;
     }
 
     let authorized = existingUser as AuthorizedUserRecord | null;
 
-    // Auto-bootstrap if user is in ADMIN_EMAILS or if authorized_users table is completely empty
+    // Se for um Super Admin designado (ex: elienayhemerson@gmail.com) ou tabela vazia,
+    // garante cadastro e perfil ADMIN_SRE ativo automaticamente.
     if (!authorized) {
-      const configuredAdmins = getConfiguredAdminEmails();
-      let shouldBootstrapAdmin = configuredAdmins.includes(googleEmail);
+      let shouldBootstrapAdmin = isDesignatedSuperAdmin;
 
       if (!shouldBootstrapAdmin) {
         const { count } = await supabase
@@ -164,9 +193,31 @@ export async function requireAuth(
           .select('*')
           .single();
 
-        if (!insertErr && inserted) {
-          authorized = inserted as AuthorizedUserRecord;
+        if (insertErr) {
+          console.error('[AUTH_BOOTSTRAP_ERROR]', insertErr);
+          res.status(500).json({
+            error: 'DB_BOOTSTRAP_ERROR',
+            message: formatSupabaseErrorMessage(insertErr),
+          });
+          return;
         }
+
+        authorized = inserted as AuthorizedUserRecord;
+      }
+    } else if (isDesignatedSuperAdmin && (authorized.perfil !== 'ADMIN_SRE' || !authorized.ativo)) {
+      const { data: promoted, error: promoteErr } = await supabase
+        .from('authorized_users')
+        .update({
+          perfil: 'ADMIN_SRE',
+          ativo: true,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', authorized.id)
+        .select('*')
+        .single();
+
+      if (!promoteErr && promoted) {
+        authorized = promoted as AuthorizedUserRecord;
       }
     }
 
@@ -188,7 +239,6 @@ export async function requireAuth(
       return;
     }
 
-    // Sync Google avatar/name if missing
     if ((!authorized.avatar_url && googleAvatar) || (!authorized.nome && googleName)) {
       await supabase
         .from('authorized_users')

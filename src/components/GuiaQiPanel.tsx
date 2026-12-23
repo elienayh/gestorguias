@@ -1,18 +1,23 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
-  CheckCircle2,
+  CheckSquare,
   Eye,
   FilePlus2,
+  FileUp,
+  Layers,
+  Lock,
   Plus,
-  Printer,
-  RotateCcw,
   Search,
-  Send,
-  ShieldCheck,
+  Square,
   Trash2,
   X,
 } from 'lucide-react';
+import tabelaComponentes from '../data/tabela_componentes_curriculares.json';
 import { apiFetch } from '../lib/api';
+import {
+  arredondarAulasMagisterio,
+  TABELA_CARGA_HORARIA_MAGISTERIO_LIST,
+} from '../utils/magisterioCalculos';
 import {
   type AuthorizedUser,
   type EscolaRecord,
@@ -20,28 +25,33 @@ import {
   type GuiaStatus,
   type ServidorQiItem,
 } from '../types';
+import { GuiaDeQiDocument } from './GuiaDeQiDocument';
 import { StatusLabel } from './StatusLabel';
 
 interface GuiaQiPanelProps {
   currentUser: AuthorizedUser;
   guias: GuiaQiRecord[];
   escolas: EscolaRecord[];
+  settings?: Record<string, string>;
   onRefresh: () => Promise<void>;
 }
+
+const COMPONENTE_OPTIONS = Object.entries(tabelaComponentes as Record<string, string>);
 
 const emptyServidor = (): ServidorQiItem => ({
   id: crypto.randomUUID(),
   masp: '',
-  adm: '1',
+  adm: '01',
   nome: '',
-  cargo: 'PEB',
+  cargo: 'PEBD',
   cod_sit_ex: '01',
   cod_sit_af: '',
   periodo_inicio: '',
   periodo_fim: '',
-  aulas_mensais: 80,
+  aulas_mensais: 108,
   dias: 30,
   informacoes: '',
+  componente_curricular: '',
 });
 
 const STATUS_TABS: { key: 'TODOS' | GuiaStatus; label: string }[] = [
@@ -53,12 +63,47 @@ const STATUS_TABS: { key: 'TODOS' | GuiaStatus; label: string }[] = [
   { key: 'REPROVADA', label: 'Devolvidas' },
 ];
 
-export function GuiaQiPanel({ currentUser, guias, escolas, onRefresh }: GuiaQiPanelProps) {
+interface QiDraft {
+  showEditor: boolean;
+  editingId: string | null;
+  mesReferencia: string;
+  numeroLote: string;
+  escolaId: string;
+  observacoes: string;
+  servidores: ServidorQiItem[];
+}
+
+function getQiDraftKey(userId: string) {
+  return `gguia_draft_qi:${userId}`;
+}
+
+function loadQiDraft(userId: string): Partial<QiDraft> {
+  try {
+    const raw = sessionStorage.getItem(getQiDraftKey(userId));
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Partial<QiDraft>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function GuiaQiPanel({
+  currentUser,
+  guias,
+  escolas,
+  settings = {},
+  onRefresh,
+}: GuiaQiPanelProps) {
+  const initialDraft = loadQiDraft(currentUser.id);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
   const [statusFilter, setStatusFilter] = useState<'TODOS' | GuiaStatus>('TODOS');
   const [search, setSearch] = useState('');
-  const [showEditor, setShowEditor] = useState(false);
-  const [editingId, setEditingId] = useState<string | null>(null);
+  const [showEditor, setShowEditor] = useState(Boolean(initialDraft.showEditor));
+  const [editingId, setEditingId] = useState<string | null>(initialDraft.editingId || null);
   const [previewGuia, setPreviewGuia] = useState<GuiaQiRecord | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [returnTarget, setReturnTarget] = useState<{
     guia: GuiaQiRecord;
     acao: 'DEVOLVER_EMISSOR' | 'REPROVAR_TAXADOR';
@@ -66,18 +111,72 @@ export function GuiaQiPanel({ currentUser, guias, escolas, onRefresh }: GuiaQiPa
   const [returnReason, setReturnReason] = useState('');
 
   const [mesReferencia, setMesReferencia] = useState(
-    new Date().toISOString().slice(0, 7),
+    initialDraft.mesReferencia || new Date().toISOString().slice(0, 7),
   );
-  const [numeroLote, setNumeroLote] = useState('');
-  const [escolaId, setEscolaId] = useState(currentUser.escola_id || '');
-  const [observacoes, setObservacoes] = useState('');
-  const [servidores, setServidores] = useState<ServidorQiItem[]>([emptyServidor()]);
+  const [numeroLote, setNumeroLote] = useState(initialDraft.numeroLote || '');
+  const [escolaId, setEscolaId] = useState(
+    initialDraft.escolaId ?? (currentUser.escola_id || ''),
+  );
+  const [observacoes, setObservacoes] = useState(initialDraft.observacoes || '');
+  const [servidores, setServidores] = useState<ServidorQiItem[]>(
+    Array.isArray(initialDraft.servidores) && initialDraft.servidores.length > 0
+      ? initialDraft.servidores
+      : [emptyServidor()],
+  );
+
+  // Estado do Upload de PDF em Lote
+  const [showPdfBox, setShowPdfBox] = useState(false);
+  const [pdfFiles, setPdfFiles] = useState<File[]>([]);
+  const [pdfMes, setPdfMes] = useState(new Date().toISOString().slice(0, 7));
+  const [pdfEscolaId, setPdfEscolaId] = useState(currentUser.escola_id || escolas[0]?.id || '');
 
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null,
   );
 
+  useEffect(() => {
+    if (!showEditor) return;
+    try {
+      const payload: QiDraft = {
+        showEditor: true,
+        editingId,
+        mesReferencia,
+        numeroLote,
+        escolaId,
+        observacoes,
+        servidores,
+      };
+      sessionStorage.setItem(getQiDraftKey(currentUser.id), JSON.stringify(payload));
+    } catch {
+      // ignora restrições de storage
+    }
+  }, [
+    currentUser.id,
+    showEditor,
+    editingId,
+    mesReferencia,
+    numeroLote,
+    escolaId,
+    observacoes,
+    servidores,
+  ]);
+
+  const clearQiDraft = () => {
+    try {
+      sessionStorage.removeItem(getQiDraftKey(currentUser.id));
+    } catch {
+      // ignora
+    }
+  };
+
+  const closeEditor = () => {
+    setShowEditor(false);
+    clearQiDraft();
+  };
+
+  const janelaFechada =
+    currentUser.perfil !== 'ADMIN_SRE' && settings.janela_qi_aberta === 'false';
   const canCreate = ['SECRETARIO', 'DIRETOR', 'ADMIN_SRE'].includes(currentUser.perfil);
 
   const openNewEditor = () => {
@@ -135,12 +234,82 @@ export function GuiaQiPanel({ currentUser, guias, escolas, onRefresh }: GuiaQiPa
         });
         setFeedback({ type: 'success', text: 'Guia de QI criada com sucesso.' });
       }
-      setShowEditor(false);
+      closeEditor();
       await onRefresh();
     } catch (err: unknown) {
       setFeedback({
         type: 'error',
         text: err instanceof Error ? err.message : 'Erro ao salvar Guia de QI.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUploadPdfs = async (e: FormEvent) => {
+    e.preventDefault();
+    if (pdfFiles.length === 0) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const fd = new FormData();
+      for (const f of pdfFiles) {
+        fd.append('pdfs', f);
+      }
+      if (pdfMes) fd.append('mes_referencia', pdfMes);
+      if (pdfEscolaId) fd.append('escola_id', pdfEscolaId);
+
+      const res = await apiFetch<{
+        created: GuiaQiRecord[];
+        errors: { file: string; reason: string }[];
+      }>('/api/guias-qi/upload-pdf', {
+        method: 'POST',
+        body: fd,
+      });
+
+      const okCount = res.created?.length || 0;
+      const errCount = res.errors?.length || 0;
+      setFeedback({
+        type: errCount > 0 && okCount === 0 ? 'error' : 'success',
+        text:
+          errCount > 0
+            ? `${okCount} guia(s) extraída(s) de PDF; ${errCount} arquivo(s) com aviso: ${res.errors
+                .map((x) => `${x.file} (${x.reason})`)
+                .join('; ')}`
+            : `${okCount} Guia(s) de QI extraída(s) automaticamente do PDF SISAP/SYSAP.`,
+      });
+      setPdfFiles([]);
+      setShowPdfBox(false);
+      await onRefresh();
+    } catch (err: unknown) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Erro ao processar arquivos PDF.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUnificar = async () => {
+    if (selectedIds.length < 2) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await apiFetch<{ guia: GuiaQiRecord }>('/api/guias-qi/unificar', {
+        method: 'POST',
+        body: JSON.stringify({ ids: selectedIds }),
+      });
+      setSelectedIds([]);
+      setFeedback({
+        type: 'success',
+        text: `Lote unificado ${res.guia.numero_lote} criado com ${res.guia.servidores?.length || 0} registro(s).`,
+      });
+      await onRefresh();
+    } catch (err: unknown) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Erro ao unificar guias selecionadas.',
       });
     } finally {
       setBusy(false);
@@ -184,6 +353,7 @@ export function GuiaQiPanel({ currentUser, guias, escolas, onRefresh }: GuiaQiPa
     setFeedback(null);
     try {
       await apiFetch(`/api/guias-qi/${id}`, { method: 'DELETE' });
+      setSelectedIds((prev) => prev.filter((x) => x !== id));
       setFeedback({ type: 'success', text: 'Guia de QI excluída.' });
       await onRefresh();
     } catch (err: unknown) {
@@ -194,6 +364,10 @@ export function GuiaQiPanel({ currentUser, guias, escolas, onRefresh }: GuiaQiPa
     } finally {
       setBusy(false);
     }
+  };
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
   const filtered = guias.filter((g) => {
@@ -213,44 +387,176 @@ export function GuiaQiPanel({ currentUser, guias, escolas, onRefresh }: GuiaQiPa
 
   return (
     <div className="space-y-6">
-      {/* Cabeçalho e Ação */}
+      <datalist id="componentes-curriculares-list">
+        {COMPONENTE_OPTIONS.map(([cod, desc]) => (
+          <option key={cod} value={`${cod} - ${desc}`} />
+        ))}
+      </datalist>
+
+      {/* Cabeçalho e Ações */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h2 className="font-display text-xl font-bold text-slate-900">
             Guias de QI (Quadro Informativo)
           </h2>
           <p className="text-sm text-slate-600">
-            Emissão, conferência escolar, assinatura eletrônica e homologação regional.
+            Importação automática de PDF SISAP/SYSAP, preenchimento manual, unificação e assinatura
+            digital.
           </p>
         </div>
 
         {canCreate && (
-          <button
-            type="button"
-            onClick={openNewEditor}
-            disabled={currentUser.perfil !== 'ADMIN_SRE' && !currentUser.escola_id}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-sm font-semibold cursor-pointer whitespace-nowrap"
-          >
-            <FilePlus2 className="w-4 h-4" />
-            Nova Guia de QI
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {selectedIds.length >= 2 && (
+              <button
+                type="button"
+                disabled={busy || janelaFechada}
+                onClick={handleUnificar}
+                className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-lg border border-[#18375B] text-[#18375B] bg-[#EBF3FA] hover:bg-blue-100 text-sm font-semibold cursor-pointer whitespace-nowrap"
+              >
+                <Layers className="w-4 h-4" />
+                Unificar Selecionadas ({selectedIds.length})
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                setPdfEscolaId(currentUser.escola_id || escolas[0]?.id || '');
+                setShowPdfBox((v) => !v);
+              }}
+              disabled={janelaFechada || (currentUser.perfil !== 'ADMIN_SRE' && !currentUser.escola_id)}
+              className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-800 text-sm font-semibold cursor-pointer whitespace-nowrap"
+            >
+              <FileUp className="w-4 h-4 text-[#18375B]" />
+              Importar PDF (Lote)
+            </button>
+
+            <button
+              type="button"
+              onClick={openNewEditor}
+              disabled={janelaFechada || (currentUser.perfil !== 'ADMIN_SRE' && !currentUser.escola_id)}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#18375B] hover:bg-[#2A527A] disabled:opacity-50 text-white text-sm font-semibold cursor-pointer whitespace-nowrap"
+            >
+              <FilePlus2 className="w-4 h-4" />
+              Nova Guia Manual
+            </button>
+          </div>
         )}
       </div>
+
+      {janelaFechada && (
+        <div className="p-4 rounded-lg bg-rose-50 border border-rose-200 text-sm text-rose-900 flex items-center gap-3">
+          <Lock className="w-4 h-4 shrink-0 text-rose-700" />
+          <span>
+            A janela de envio de Guias de QI encontra-se fechada pela administração
+            {settings.data_limite_qi ? ` (prazo: ${settings.data_limite_qi})` : ''}. Você ainda pode
+            consultar os espelhos já emitidos.
+          </span>
+        </div>
+      )}
 
       {currentUser.perfil !== 'ADMIN_SRE' &&
         ['SECRETARIO', 'DIRETOR'].includes(currentUser.perfil) &&
         !currentUser.escola_id && (
           <div className="p-4 rounded-lg bg-amber-50 border border-amber-200 text-sm text-amber-900">
-            Sua conta ainda não foi vinculada a uma Unidade Escolar. Solicite ao administrador a
-            vinculação da sua escola no painel de Usuários e Perfis.
+            Sua conta ainda não foi vinculada a uma Unidade Escolar. Solicite ao administrador ou
+            diretor a vinculação da sua escola.
           </div>
         )}
+
+      {/* Caixa de Importação PDF em Lote */}
+      {showPdfBox && canCreate && (
+        <form
+          onSubmit={handleUploadPdfs}
+          className="bg-white border border-blue-200 rounded-xl p-5 space-y-4"
+        >
+          <div className="flex items-center justify-between">
+            <div>
+              <h3 className="font-display text-base font-bold text-slate-900">
+                Extração Automática de PDF (SISAP / SYSAP)
+              </h3>
+              <p className="text-xs text-slate-600">
+                Envie até 10 arquivos PDF simultaneamente; o parser extrai MASP, Admissão, Cargo,
+                Situação e Atribuições automaticamente.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowPdfBox(false)}
+              className="p-1 text-slate-500 hover:text-slate-900 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Competência (Mês/Ano)
+              </label>
+              <input
+                type="month"
+                value={pdfMes}
+                onChange={(e) => setPdfMes(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+            {currentUser.perfil === 'ADMIN_SRE' && (
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Unidade Escolar
+                </label>
+                <select
+                  value={pdfEscolaId}
+                  onChange={(e) => setPdfEscolaId(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                >
+                  {escolas.map((esc) => (
+                    <option key={esc.id} value={esc.id}>
+                      {esc.nome} ({esc.codigo_inep})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            <div className={currentUser.perfil === 'ADMIN_SRE' ? '' : 'md:col-span-2'}>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Arquivos PDF (máx. 10 por envio)
+              </label>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="application/pdf,.pdf"
+                multiple
+                onChange={(e) => setPdfFiles(Array.from(e.target.files || []))}
+                className="w-full text-xs file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-[#EBF3FA] file:text-[#18375B] hover:file:bg-blue-100 border border-slate-300 rounded-lg p-1"
+              />
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between pt-2">
+            <span className="text-xs text-slate-500 font-mono">
+              {pdfFiles.length > 0
+                ? `${pdfFiles.length} PDF(s) selecionado(s): ${pdfFiles.map((f) => f.name).join(', ')}`
+                : 'Nenhum arquivo selecionado.'}
+            </span>
+            <button
+              type="submit"
+              disabled={busy || pdfFiles.length === 0}
+              className="px-4 py-2 text-xs font-semibold bg-[#18375B] hover:bg-[#2A527A] disabled:opacity-50 text-white rounded-lg cursor-pointer"
+            >
+              {busy ? 'Processando PDFs...' : 'Extrair e Gerar Guias'}
+            </button>
+          </div>
+        </form>
+      )}
 
       {feedback && (
         <div
           className={`p-3.5 rounded-lg border text-sm ${
             feedback.type === 'success'
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              ? 'bg-[#EBF3FA] border-blue-200 text-[#18375B]'
               : 'bg-red-50 border-red-200 text-red-900'
           }`}
         >
@@ -295,6 +601,7 @@ export function GuiaQiPanel({ currentUser, guias, escolas, onRefresh }: GuiaQiPa
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-600">
+                {canCreate && <th className="py-3 pl-4 pr-2 w-10">Sel.</th>}
                 <th className="py-3 px-4">Lote / Referência</th>
                 <th className="py-3 px-4">Unidade Escolar</th>
                 <th className="py-3 px-4">Servidores</th>
@@ -305,13 +612,38 @@ export function GuiaQiPanel({ currentUser, guias, escolas, onRefresh }: GuiaQiPa
             <tbody className="divide-y divide-slate-200 text-sm">
               {filtered.map((g) => {
                 const isEditable =
-                  ['EM_PREENCHIMENTO', 'REPROVADA'].includes(g.status) &&
-                  ['SECRETARIO', 'DIRETOR', 'ADMIN_SRE'].includes(currentUser.perfil);
+                  ['EM_PREENCHIMENTO', 'REPROVADA'].includes(g.status) && canCreate;
+                const isSelected = selectedIds.includes(g.id);
                 return (
-                  <tr key={g.id} className="hover:bg-slate-50/70">
+                  <tr
+                    key={g.id}
+                    className={`hover:bg-slate-50/70 ${isSelected ? 'bg-[#EBF3FA]/50' : ''}`}
+                  >
+                    {canCreate && (
+                      <td className="py-3 pl-4 pr-2">
+                        <button
+                          type="button"
+                          onClick={() => toggleSelect(g.id)}
+                          className="text-slate-500 hover:text-[#18375B] cursor-pointer"
+                          title="Selecionar para unificação"
+                        >
+                          {isSelected ? (
+                            <CheckSquare className="w-4 h-4 text-[#18375B]" />
+                          ) : (
+                            <Square className="w-4 h-4" />
+                          )}
+                        </button>
+                      </td>
+                    )}
                     <td className="py-3 px-4">
-                      <div className="font-mono font-semibold text-slate-900">{g.numero_lote}</div>
-                      <div className="text-xs font-mono text-slate-500">Ref. {g.mes_referencia}</div>
+                      <div className="font-mono font-semibold text-slate-900">
+                        {g.numero_lote}
+                        {g.is_unified ? ' · UNIF' : ''}
+                      </div>
+                      <div className="text-xs font-mono text-slate-500">
+                        Ref. {g.mes_referencia}
+                        {g.origem_tipo ? ` · ${g.origem_tipo}` : ''}
+                      </div>
                     </td>
                     <td className="py-3 px-4">
                       <div className="font-medium text-slate-900">{g.escola_nome}</div>
@@ -325,8 +657,8 @@ export function GuiaQiPanel({ currentUser, guias, escolas, onRefresh }: GuiaQiPa
                     <td className="py-3 px-4">
                       <StatusLabel status={g.status} />
                       {g.motivo_devolucao && (
-                        <p className="text-xs text-red-700 mt-1 max-w-xs truncate">
-                          Motivo: {g.motivo_devolucao}
+                        <p className="text-xs text-rose-700 mt-1 max-w-xs">
+                          Devolução: {g.motivo_devolucao}
                         </p>
                       )}
                     </td>
@@ -338,37 +670,42 @@ export function GuiaQiPanel({ currentUser, guias, escolas, onRefresh }: GuiaQiPa
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-300 rounded-md hover:bg-slate-100 cursor-pointer"
                         >
                           <Eye className="w-3.5 h-3.5" />
-                          Abrir / Tramitar
+                          Espelho / Tramitar
                         </button>
-                        {isEditable && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => openEditEditor(g)}
-                              className="px-2.5 py-1.5 text-xs font-medium border border-slate-300 rounded-md hover:bg-slate-100 cursor-pointer"
-                            >
-                              Editar
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDelete(g.id)}
-                              className="p-1.5 text-slate-400 hover:text-red-700 cursor-pointer"
-                              title="Excluir"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          </>
+
+                        {isEditable && !janelaFechada && (
+                          <button
+                            type="button"
+                            onClick={() => openEditEditor(g)}
+                            className="px-3 py-1.5 text-xs font-medium border border-slate-300 rounded-md hover:bg-slate-100 cursor-pointer"
+                          >
+                            Editar
+                          </button>
+                        )}
+
+                        {(currentUser.perfil === 'ADMIN_SRE' || isEditable) && (
+                          <button
+                            type="button"
+                            onClick={() => handleDelete(g.id)}
+                            disabled={busy}
+                            className="p-1.5 text-slate-400 hover:text-red-700 cursor-pointer"
+                            title="Excluir guia"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
                         )}
                       </div>
                     </td>
                   </tr>
                 );
               })}
-
               {filtered.length === 0 && (
                 <tr>
-                  <td colSpan={5} className="py-12 text-center text-sm text-slate-500">
-                    Nenhuma Guia de QI encontrada.
+                  <td
+                    colSpan={canCreate ? 6 : 5}
+                    className="py-10 text-center text-sm text-slate-500"
+                  >
+                    Nenhuma Guia de QI encontrada para os filtros selecionados.
                   </td>
                 </tr>
               )}
@@ -377,27 +714,27 @@ export function GuiaQiPanel({ currentUser, guias, escolas, onRefresh }: GuiaQiPa
         </div>
       </div>
 
-      {/* Modal Editor de Guia de QI */}
+      {/* Editor Manual de Guia de QI */}
       {showEditor && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-5xl max-h-[90vh] flex flex-col overflow-hidden">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden">
             <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
               <h3 className="font-display text-lg font-bold text-slate-900">
                 {editingId ? 'Editar Guia de QI' : 'Nova Guia de QI'}
               </h3>
               <button
                 type="button"
-                onClick={() => setShowEditor(false)}
-                className="p-1.5 text-slate-500 hover:text-slate-900 cursor-pointer"
+                onClick={closeEditor}
+                className="p-1 text-slate-500 hover:text-slate-900 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveGuia} className="flex-1 overflow-y-auto p-6 space-y-6">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <form onSubmit={handleSaveGuia} className="p-6 overflow-y-auto space-y-6">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
                     Mês de Referência *
                   </label>
                   <input
@@ -405,24 +742,24 @@ export function GuiaQiPanel({ currentUser, guias, escolas, onRefresh }: GuiaQiPa
                     required
                     value={mesReferencia}
                     onChange={(e) => setMesReferencia(e.target.value)}
-                    className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
                     Número do Lote (opcional)
                   </label>
                   <input
                     type="text"
                     value={numeroLote}
                     onChange={(e) => setNumeroLote(e.target.value)}
-                    placeholder="Gerado automaticamente"
+                    placeholder="Gerado automaticamente se vazio"
                     className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
                   />
                 </div>
                 {currentUser.perfil === 'ADMIN_SRE' && (
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
                       Unidade Escolar *
                     </label>
                     <select
@@ -431,10 +768,10 @@ export function GuiaQiPanel({ currentUser, guias, escolas, onRefresh }: GuiaQiPa
                       onChange={(e) => setEscolaId(e.target.value)}
                       className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                     >
-                      <option value="">Selecione a escola...</option>
+                      <option value="">Selecione a escola</option>
                       {escolas.map((esc) => (
                         <option key={esc.id} value={esc.id}>
-                          {esc.codigo_inep} · {esc.nome}
+                          {esc.nome} ({esc.codigo_inep})
                         </option>
                       ))}
                     </select>
@@ -444,186 +781,218 @@ export function GuiaQiPanel({ currentUser, guias, escolas, onRefresh }: GuiaQiPa
 
               <div className="space-y-4">
                 <div className="flex items-center justify-between">
-                  <h4 className="text-sm font-bold text-slate-900">
-                    Servidores Lançados ({servidores.length})
+                  <h4 className="font-display text-sm font-bold text-slate-900">
+                    Servidores da Guia ({servidores.length})
                   </h4>
                   <button
                     type="button"
                     onClick={() => setServidores((prev) => [...prev, emptyServidor()])}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     Adicionar Servidor
                   </button>
                 </div>
 
-                {servidores.map((srv, idx) => (
-                  <div
-                    key={srv.id}
-                    className="p-4 rounded-lg border border-slate-200 bg-slate-50/50 space-y-3"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-semibold text-slate-600">
-                        Registro #{idx + 1}
-                      </span>
-                      {servidores.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setServidores((prev) => prev.filter((_, i) => i !== idx))
-                          }
-                          className="text-xs text-red-700 hover:underline cursor-pointer"
-                        >
-                          Remover
-                        </button>
-                      )}
-                    </div>
+                {servidores.map((srv, idx) => {
+                  const propBruta =
+                    srv.aulas_mensais > 0 ? (srv.aulas_mensais / 30) * (srv.dias || 30) : 0;
+                  const arred = arredondarAulasMagisterio(propBruta);
+                  return (
+                    <div
+                      key={srv.id}
+                      className="p-4 border border-slate-200 rounded-lg bg-slate-50/70 space-y-3"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold text-slate-600">
+                          Servidor #{idx + 1} · Taxação estimada: {arred.aulasArredondadas} aulas
+                        </span>
+                        {servidores.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setServidores((prev) => prev.filter((_, i) => i !== idx))
+                            }
+                            className="text-xs text-red-700 hover:underline cursor-pointer"
+                          >
+                            Remover
+                          </button>
+                        )}
+                      </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-6 gap-3">
-                      <div>
-                        <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                          MASP *
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          value={srv.masp}
-                          onChange={(e) => updateServidor(idx, { masp: e.target.value })}
-                          placeholder="0000000-0"
-                          className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-md bg-white"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                          Adm
-                        </label>
-                        <input
-                          type="text"
-                          value={srv.adm}
-                          onChange={(e) => updateServidor(idx, { adm: e.target.value })}
-                          className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-md bg-white"
-                        />
-                      </div>
-                      <div className="sm:col-span-2">
-                        <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                          Nome Completo *
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          value={srv.nome}
-                          onChange={(e) => updateServidor(idx, { nome: e.target.value })}
-                          className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                          Cargo / Símbolo *
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          value={srv.cargo}
-                          onChange={(e) => updateServidor(idx, { cargo: e.target.value })}
-                          placeholder="PEB / ATB / ASB"
-                          className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                          Sit. Ex. / Af.
-                        </label>
-                        <div className="flex gap-1.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-6 gap-3">
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                            MASP *
+                          </label>
                           <input
                             type="text"
-                            value={srv.cod_sit_ex}
-                            onChange={(e) => updateServidor(idx, { cod_sit_ex: e.target.value })}
-                            placeholder="Ex"
-                            className="w-1/2 px-2 py-1.5 text-xs font-mono border border-slate-300 rounded-md bg-white"
+                            required
+                            value={srv.masp}
+                            onChange={(e) => updateServidor(idx, { masp: e.target.value })}
+                            placeholder="0000000-0"
+                            className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded bg-white"
                           />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                            Adm
+                          </label>
                           <input
                             type="text"
-                            value={srv.cod_sit_af}
-                            onChange={(e) => updateServidor(idx, { cod_sit_af: e.target.value })}
-                            placeholder="Af"
-                            className="w-1/2 px-2 py-1.5 text-xs font-mono border border-slate-300 rounded-md bg-white"
+                            value={srv.adm}
+                            onChange={(e) => updateServidor(idx, { adm: e.target.value })}
+                            className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded bg-white"
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                            Nome Completo *
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            value={srv.nome}
+                            onChange={(e) => updateServidor(idx, { nome: e.target.value })}
+                            className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded bg-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                            Cargo *
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            value={srv.cargo}
+                            onChange={(e) => updateServidor(idx, { cargo: e.target.value })}
+                            placeholder="PEBD, EEB, ATB..."
+                            className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded bg-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                            Sit. Ex / Af
+                          </label>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <input
+                              type="text"
+                              value={srv.cod_sit_ex}
+                              onChange={(e) => updateServidor(idx, { cod_sit_ex: e.target.value })}
+                              placeholder="01"
+                              className="w-full px-2 py-1.5 text-xs font-mono border border-slate-300 rounded bg-white"
+                            />
+                            <input
+                              type="text"
+                              value={srv.cod_sit_af}
+                              onChange={(e) => updateServidor(idx, { cod_sit_af: e.target.value })}
+                              placeholder="--"
+                              className="w-full px-2 py-1.5 text-xs font-mono border border-slate-300 rounded bg-white"
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-6 gap-3">
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                            Início
+                          </label>
+                          <input
+                            type="date"
+                            value={srv.periodo_inicio}
+                            onChange={(e) => updateServidor(idx, { periodo_inicio: e.target.value })}
+                            className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded bg-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                            Término
+                          </label>
+                          <input
+                            type="date"
+                            value={srv.periodo_fim}
+                            onChange={(e) => updateServidor(idx, { periodo_fim: e.target.value })}
+                            className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded bg-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                            Carga (SEE-MG)
+                          </label>
+                          <select
+                            value={srv.aulas_mensais}
+                            onChange={(e) =>
+                              updateServidor(idx, { aulas_mensais: Number(e.target.value) || 0 })
+                            }
+                            className="w-full px-2 py-1.5 text-xs font-mono border border-slate-300 rounded bg-white"
+                          >
+                            {TABELA_CARGA_HORARIA_MAGISTERIO_LIST.map((ch) => (
+                              <option key={ch.aulasSemanais} value={ch.aulasMensais}>
+                                {ch.aulasSemanais}h/a sem → {ch.aulasMensais} mensais
+                              </option>
+                            ))}
+                            {!TABELA_CARGA_HORARIA_MAGISTERIO_LIST.some(
+                              (ch) => ch.aulasMensais === srv.aulas_mensais,
+                            ) && (
+                              <option value={srv.aulas_mensais}>
+                                {srv.aulas_mensais} aulas/mês
+                              </option>
+                            )}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                            Dias (1–30)
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={30}
+                            value={srv.dias}
+                            onChange={(e) =>
+                              updateServidor(idx, { dias: Number(e.target.value) || 1 })
+                            }
+                            className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded bg-white"
+                          />
+                        </div>
+                        <div className="col-span-2">
+                          <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                            Componente Curricular (Campo 18)
+                          </label>
+                          <input
+                            type="text"
+                            list="componentes-curriculares-list"
+                            value={srv.componente_curricular || ''}
+                            onChange={(e) =>
+                              updateServidor(idx, { componente_curricular: e.target.value })
+                            }
+                            placeholder="Ex: 11-102 - Língua Portuguesa"
+                            className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded bg-white"
                           />
                         </div>
                       </div>
-                    </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-6 gap-3">
                       <div>
                         <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                          Início
-                        </label>
-                        <input
-                          type="date"
-                          value={srv.periodo_inicio}
-                          onChange={(e) => updateServidor(idx, { periodo_inicio: e.target.value })}
-                          className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-md bg-white"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                          Fim
-                        </label>
-                        <input
-                          type="date"
-                          value={srv.periodo_fim}
-                          onChange={(e) => updateServidor(idx, { periodo_fim: e.target.value })}
-                          className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-md bg-white"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                          Aulas/Mês
-                        </label>
-                        <input
-                          type="number"
-                          min={0}
-                          value={srv.aulas_mensais}
-                          onChange={(e) =>
-                            updateServidor(idx, { aulas_mensais: Number(e.target.value) || 0 })
-                          }
-                          className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-md bg-white"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                          Dias
-                        </label>
-                        <input
-                          type="number"
-                          min={1}
-                          max={30}
-                          value={srv.dias}
-                          onChange={(e) =>
-                            updateServidor(idx, { dias: Number(e.target.value) || 1 })
-                          }
-                          className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-md bg-white"
-                        />
-                      </div>
-                      <div className="sm:col-span-2">
-                        <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                          Informações / Componente / AEC
+                          Campo 05 · Informações Adicionais / Atribuição / Afastamento
                         </label>
                         <input
                           type="text"
                           value={srv.informacoes}
                           onChange={(e) => updateServidor(idx, { informacoes: e.target.value })}
-                          placeholder="Ex: Matemática · Substituição / AEC"
-                          className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
+                          placeholder="Ex: QI DE CONTRATAÇÃO DE 01/08/2026 A 30/08/2026 · NAT. 11-378"
+                          className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded bg-white"
                         />
                       </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Observações da Unidade Escolar
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Observações Gerais
                 </label>
                 <textarea
                   rows={2}
@@ -633,18 +1002,18 @@ export function GuiaQiPanel({ currentUser, guias, escolas, onRefresh }: GuiaQiPa
                 />
               </div>
 
-              <div className="flex justify-end gap-3 pt-4 border-t border-slate-200">
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
                 <button
                   type="button"
-                  onClick={() => setShowEditor(false)}
-                  className="px-4 py-2 text-sm font-medium text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                  onClick={closeEditor}
+                  className="px-4 py-2 text-sm border border-slate-300 rounded-lg cursor-pointer"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
                   disabled={busy}
-                  className="px-5 py-2 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg cursor-pointer"
+                  className="px-5 py-2 text-sm font-semibold bg-[#18375B] hover:bg-[#2A527A] text-white rounded-lg cursor-pointer"
                 >
                   {busy ? 'Salvando...' : 'Salvar Guia de QI'}
                 </button>
@@ -654,263 +1023,34 @@ export function GuiaQiPanel({ currentUser, guias, escolas, onRefresh }: GuiaQiPa
         </div>
       )}
 
-      {/* Modal de Conferência, Assinatura e Impressão Oficial */}
+      {/* Espelho Oficial SEE-MG da Guia de QI */}
       {previewGuia && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden print-container">
-            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between no-print">
-              <div className="flex items-center gap-4">
-                <h3 className="font-display text-lg font-bold text-slate-900">
-                  Guia de QI · {previewGuia.numero_lote}
-                </h3>
-                <StatusLabel status={previewGuia.status} />
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer"
-                >
-                  <Printer className="w-3.5 h-3.5" />
-                  Imprimir / PDF
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPreviewGuia(null)}
-                  className="p-1.5 text-slate-500 hover:text-slate-900 cursor-pointer"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-6 space-y-6">
-              {/* Cabeçalho Oficial SEE-MG */}
-              <div className="border border-slate-300 rounded-lg p-5 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-3">
-                  <div>
-                    <p className="text-xs font-semibold text-slate-500">
-                      Secretaria de Estado de Educação de Minas Gerais · Quadro Informativo (QI)
-                    </p>
-                    <h4 className="font-display text-lg font-bold text-slate-900">
-                      {previewGuia.escola_nome}
-                    </h4>
-                  </div>
-                  <div className="text-right font-mono text-xs text-slate-600">
-                    <div>Lote: {previewGuia.numero_lote}</div>
-                    <div>Referência: {previewGuia.mes_referencia}</div>
-                  </div>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs text-slate-600 pt-1">
-                  <div>
-                    <span className="font-semibold text-slate-800">INEP:</span>{' '}
-                    <span className="font-mono">{previewGuia.escola_codigo}</span>
-                  </div>
-                  <div>
-                    <span className="font-semibold text-slate-800">Município:</span>{' '}
-                    {previewGuia.escola_municipio}
-                  </div>
-                  <div>
-                    <span className="font-semibold text-slate-800">Regional:</span>{' '}
-                    {previewGuia.sre_nome}
-                  </div>
-                </div>
-              </div>
-
-              {previewGuia.motivo_devolucao && (
-                <div className="p-4 rounded-lg bg-red-50 border border-red-200 text-sm text-red-900">
-                  <span className="font-semibold">Motivo da Devolução:</span>{' '}
-                  {previewGuia.motivo_devolucao}
-                </div>
-              )}
-
-              {/* Tabela de Servidores */}
-              <div className="overflow-x-auto border border-slate-300 rounded-lg">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="bg-slate-100 border-b border-slate-300 font-semibold text-slate-700">
-                      <th className="py-2.5 px-3">MASP / Adm</th>
-                      <th className="py-2.5 px-3">Nome do Servidor</th>
-                      <th className="py-2.5 px-3">Cargo</th>
-                      <th className="py-2.5 px-3">Sit. Ex/Af</th>
-                      <th className="py-2.5 px-3">Período</th>
-                      <th className="py-2.5 px-3">Proporc.</th>
-                      <th className="py-2.5 px-3">Informações</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200">
-                    {(previewGuia.servidores || []).map((srv) => {
-                      const propRaw = ((srv.aulas_mensais || 0) / 30) * (srv.dias || 0);
-                      const floor = Math.floor(propRaw);
-                      const propRounded = propRaw - floor >= 0.5 ? floor + 1 : floor;
-                      return (
-                        <tr key={srv.id}>
-                          <td className="py-2.5 px-3 font-mono tabular-nums">
-                            {srv.masp} / {srv.adm || '1'}
-                          </td>
-                          <td className="py-2.5 px-3 font-medium text-slate-900">{srv.nome}</td>
-                          <td className="py-2.5 px-3">{srv.cargo}</td>
-                          <td className="py-2.5 px-3 font-mono">
-                            {srv.cod_sit_ex || '—'} / {srv.cod_sit_af || '—'}
-                          </td>
-                          <td className="py-2.5 px-3 font-mono whitespace-nowrap">
-                            {srv.periodo_inicio || '—'} até {srv.periodo_fim || '—'}
-                          </td>
-                          <td className="py-2.5 px-3 font-mono tabular-nums">
-                            {propRounded} ({srv.dias}d)
-                          </td>
-                          <td className="py-2.5 px-3">{srv.informacoes || '—'}</td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-
-              {/* Carimbos de Assinatura Eletrônica */}
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <div className="p-4 rounded-lg border border-slate-200 space-y-1">
-                  <p className="text-xs font-semibold text-slate-700">Emissor / Secretaria</p>
-                  {previewGuia.signature_emissor ? (
-                    <>
-                      <p className="text-sm font-medium text-slate-900">
-                        {previewGuia.signature_emissor.nome}
-                      </p>
-                      <p className="text-[11px] font-mono text-slate-500">
-                        {previewGuia.signature_emissor.email}
-                      </p>
-                      <p className="text-[10px] font-mono text-emerald-700 break-all pt-1">
-                        SHA-256: {previewGuia.signature_emissor.hash.slice(0, 24)}...
-                      </p>
-                    </>
-                  ) : (
-                    <p className="text-xs text-slate-400">Pendente de envio</p>
-                  )}
-                </div>
-
-                <div className="p-4 rounded-lg border border-slate-200 space-y-1">
-                  <p className="text-xs font-semibold text-slate-700">Diretor Escolar</p>
-                  {previewGuia.signature_diretor ? (
-                    <>
-                      <p className="text-sm font-medium text-slate-900">
-                        {previewGuia.signature_diretor.nome}
-                      </p>
-                      <p className="text-[11px] font-mono text-slate-500">
-                        {previewGuia.signature_diretor.email}
-                      </p>
-                      <p className="text-[10px] font-mono text-emerald-700 break-all pt-1">
-                        SHA-256: {previewGuia.signature_diretor.hash.slice(0, 24)}...
-                      </p>
-                    </>
-                  ) : (
-                    <p className="text-xs text-slate-400">Aguardando assinatura</p>
-                  )}
-                </div>
-
-                <div className="p-4 rounded-lg border border-slate-200 space-y-1">
-                  <p className="text-xs font-semibold text-slate-700">Taxador SRE</p>
-                  {previewGuia.homologacao_taxador ? (
-                    <>
-                      <p className="text-sm font-medium text-slate-900">
-                        {previewGuia.homologacao_taxador.nome}
-                      </p>
-                      <p className="text-[11px] font-mono text-slate-500">
-                        {previewGuia.homologacao_taxador.email}
-                      </p>
-                      <p className="text-[10px] font-mono text-emerald-700 break-all pt-1">
-                        SHA-256: {previewGuia.homologacao_taxador.hash.slice(0, 24)}...
-                      </p>
-                    </>
-                  ) : (
-                    <p className="text-xs text-slate-400">Aguardando homologação SRE</p>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            {/* Barra de Tramitação */}
-            <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-end gap-3 no-print">
-              {['EM_PREENCHIMENTO', 'REPROVADA'].includes(previewGuia.status) &&
-                ['SECRETARIO', 'DIRETOR', 'ADMIN_SRE'].includes(currentUser.perfil) && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => handleTramitar(previewGuia.id, 'ENVIAR_DIRETOR')}
-                    className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold cursor-pointer"
-                  >
-                    <Send className="w-4 h-4" />
-                    Assinar Emissor e Enviar ao Diretor
-                  </button>
-                )}
-
-              {previewGuia.status === 'AGUARDANDO_ASSINATURA' &&
-                ['DIRETOR', 'ADMIN_SRE'].includes(currentUser.perfil) && (
-                  <>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() =>
-                        setReturnTarget({ guia: previewGuia, acao: 'DEVOLVER_EMISSOR' })
-                      }
-                      className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-red-300 text-red-700 hover:bg-red-50 text-sm font-semibold cursor-pointer"
-                    >
-                      <RotateCcw className="w-4 h-4" />
-                      Devolver ao Emissor
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => handleTramitar(previewGuia.id, 'ASSINAR_DIRETOR')}
-                      className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold cursor-pointer"
-                    >
-                      <ShieldCheck className="w-4 h-4" />
-                      Assinar como Diretor e Enviar à SRE
-                    </button>
-                  </>
-                )}
-
-              {previewGuia.status === 'AGUARDANDO_TAXACAO' &&
-                ['TAXADOR', 'ADMIN_SRE'].includes(currentUser.perfil) && (
-                  <>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() =>
-                        setReturnTarget({ guia: previewGuia, acao: 'REPROVAR_TAXADOR' })
-                      }
-                      className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-red-300 text-red-700 hover:bg-red-50 text-sm font-semibold cursor-pointer"
-                    >
-                      <RotateCcw className="w-4 h-4" />
-                      Devolver à Escola
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => handleTramitar(previewGuia.id, 'APROVAR_TAXADOR')}
-                      className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold cursor-pointer"
-                    >
-                      <CheckCircle2 className="w-4 h-4" />
-                      Homologar Guia na SRE
-                    </button>
-                  </>
-                )}
-            </div>
-          </div>
-        </div>
+        <GuiaDeQiDocument
+          guia={previewGuia}
+          flowType="QI"
+          currentUser={currentUser}
+          busy={busy}
+          onClose={() => setPreviewGuia(null)}
+          onTramitar={(guia, acao) => handleTramitar(guia.id, acao)}
+          onRequestReturn={(guia, acao) => setReturnTarget({ guia, acao })}
+        />
       )}
 
-      {/* Modal de Motivo de Devolução */}
+      {/* Modal de Devolução com Motivo */}
       {returnTarget && (
-        <div className="fixed inset-0 z-[60] bg-slate-900/60 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 no-print">
           <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md p-6 space-y-4">
-            <h4 className="font-display text-base font-bold text-slate-900">
-              Justificativa da Devolução
-            </h4>
+            <h3 className="font-display text-base font-bold text-slate-900">
+              {returnTarget.acao === 'DEVOLVER_EMISSOR'
+                ? 'Devolver Guia ao Emissor'
+                : 'Devolver Guia para Correção Escolar'}
+            </h3>
             <textarea
               rows={3}
+              required
               value={returnReason}
               onChange={(e) => setReturnReason(e.target.value)}
-              placeholder="Descreva a inconsistência encontrada para correção..."
+              placeholder="Descreva os ajustes necessários na guia..."
               className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
             />
             <div className="flex justify-end gap-2">
@@ -920,17 +1060,17 @@ export function GuiaQiPanel({ currentUser, guias, escolas, onRefresh }: GuiaQiPa
                   setReturnTarget(null);
                   setReturnReason('');
                 }}
-                className="px-3 py-1.5 text-sm border border-slate-300 rounded-lg cursor-pointer"
+                className="px-4 py-2 text-sm border border-slate-300 rounded-lg cursor-pointer"
               >
                 Cancelar
               </button>
               <button
                 type="button"
-                disabled={!returnReason.trim() || busy}
+                disabled={busy || !returnReason.trim()}
                 onClick={() =>
                   handleTramitar(returnTarget.guia.id, returnTarget.acao, returnReason)
                 }
-                className="px-4 py-1.5 text-sm font-semibold bg-red-700 hover:bg-red-800 text-white rounded-lg disabled:opacity-50 cursor-pointer"
+                className="px-4 py-2 text-sm font-semibold bg-rose-700 hover:bg-rose-800 text-white rounded-lg cursor-pointer"
               >
                 Confirmar Devolução
               </button>

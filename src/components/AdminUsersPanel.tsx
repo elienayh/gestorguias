@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Check, Plus, Search, Trash2, UserCheck, UserX } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import {
@@ -40,6 +40,31 @@ const PERFIS: { value: PerfilUsuario; label: string; desc: string }[] = [
   },
 ];
 
+interface AdminUserDraft {
+  email: string;
+  nome: string;
+  perfil: PerfilUsuario;
+  sreId: string;
+  escolaId: string;
+  masp: string;
+  cargo: string;
+}
+
+function getAdminUserDraftKey(userId: string) {
+  return `gguia_draft_admin_user:${userId}`;
+}
+
+function loadAdminUserDraft(userId: string): Partial<AdminUserDraft> {
+  try {
+    const raw = sessionStorage.getItem(getAdminUserDraftKey(userId));
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Partial<AdminUserDraft>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 export function AdminUsersPanel({
   currentUser,
   users,
@@ -47,13 +72,15 @@ export function AdminUsersPanel({
   escolas,
   onRefresh,
 }: AdminUsersPanelProps) {
-  const [email, setEmail] = useState('');
-  const [nome, setNome] = useState('');
-  const [perfil, setPerfil] = useState<PerfilUsuario>('SECRETARIO');
-  const [sreId, setSreId] = useState('');
-  const [escolaId, setEscolaId] = useState('');
-  const [masp, setMasp] = useState('');
-  const [cargo, setCargo] = useState('');
+  const initialDraft = loadAdminUserDraft(currentUser.id);
+
+  const [email, setEmail] = useState(initialDraft.email || '');
+  const [nome, setNome] = useState(initialDraft.nome || '');
+  const [perfil, setPerfil] = useState<PerfilUsuario>(initialDraft.perfil || 'SECRETARIO');
+  const [sreId, setSreId] = useState(initialDraft.sreId || '');
+  const [escolaId, setEscolaId] = useState(initialDraft.escolaId || '');
+  const [masp, setMasp] = useState(initialDraft.masp || '');
+  const [cargo, setCargo] = useState(initialDraft.cargo || '');
 
   const [search, setSearch] = useState('');
   const [filterPerfil, setFilterPerfil] = useState<string>('TODOS');
@@ -62,6 +89,23 @@ export function AdminUsersPanel({
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null,
   );
+
+  useEffect(() => {
+    try {
+      const payload: AdminUserDraft = {
+        email,
+        nome,
+        perfil,
+        sreId,
+        escolaId,
+        masp,
+        cargo,
+      };
+      sessionStorage.setItem(getAdminUserDraftKey(currentUser.id), JSON.stringify(payload));
+    } catch {
+      // ignora restrições de storage
+    }
+  }, [currentUser.id, email, nome, perfil, sreId, escolaId, masp, cargo]);
 
   const filteredEscolas = sreId ? escolas.filter((e) => e.sre_id === sreId) : escolas;
 
@@ -86,6 +130,11 @@ export function AdminUsersPanel({
       setNome('');
       setMasp('');
       setCargo('');
+      try {
+        sessionStorage.removeItem(getAdminUserDraftKey(currentUser.id));
+      } catch {
+        // ignora
+      }
       setFeedback({ type: 'success', text: 'E-mail autorizado cadastrado com sucesso.' });
       await onRefresh();
     } catch (err: unknown) {
@@ -170,11 +219,11 @@ export function AdminUsersPanel({
       <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-6">
         <div className="space-y-1">
           <h2 className="font-display text-lg font-bold text-slate-900">
-            Cadastrar E-mail Google e Definir Perfil
+            Cadastrar E-mail Autorizado e Definir Perfil
           </h2>
           <p className="text-sm text-slate-600">
-            Apenas e-mails cadastrados e ativos nesta lista conseguem acessar o portal via login
-            Google.
+            Apenas e-mails cadastrados e ativos nesta lista conseguem acessar o portal (via Google
+            ou criando senha no primeiro acesso por e-mail).
           </p>
         </div>
 
@@ -182,7 +231,7 @@ export function AdminUsersPanel({
           <div
             className={`p-3.5 rounded-lg border text-sm ${
               feedback.type === 'success'
-                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                ? 'bg-[#EBF3FA] border-blue-200 text-[#18375B]'
                 : 'bg-red-50 border-red-200 text-red-900'
             }`}
           >
@@ -194,7 +243,7 @@ export function AdminUsersPanel({
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="lg:col-span-2">
               <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                E-mail Google *
+                E-mail Autorizado *
               </label>
               <input
                 type="email"
@@ -202,7 +251,7 @@ export function AdminUsersPanel({
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="usuario@educacao.mg.gov.br ou @gmail.com"
-                className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-700"
+                className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#18375B]/20 focus:border-[#18375B]"
               />
             </div>
 
@@ -216,7 +265,7 @@ export function AdminUsersPanel({
                 value={nome}
                 onChange={(e) => setNome(e.target.value)}
                 placeholder="Nome do servidor"
-                className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-700"
+                className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#18375B]/20 focus:border-[#18375B]"
               />
             </div>
 
@@ -227,7 +276,7 @@ export function AdminUsersPanel({
                 value={masp}
                 onChange={(e) => setMasp(e.target.value)}
                 placeholder="Ex: 1234567-8"
-                className="w-full px-3.5 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-700"
+                className="w-full px-3.5 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#18375B]/20 focus:border-[#18375B]"
               />
             </div>
           </div>
@@ -247,19 +296,19 @@ export function AdminUsersPanel({
                     onClick={() => setPerfil(opt.value)}
                     className={`text-left p-3.5 rounded-lg border transition-colors cursor-pointer ${
                       selected
-                        ? 'border-emerald-700 bg-emerald-50/70'
+                        ? 'border-[#18375B] bg-[#EBF3FA]/70'
                         : 'border-slate-200 bg-white hover:border-slate-300'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span
                         className={`text-sm font-semibold ${
-                          selected ? 'text-emerald-950' : 'text-slate-900'
+                          selected ? 'text-[#18375B]' : 'text-slate-900'
                         }`}
                       >
                         {opt.label}
                       </span>
-                      {selected && <Check className="w-4 h-4 text-emerald-700 shrink-0" />}
+                      {selected && <Check className="w-4 h-4 text-[#18375B] shrink-0" />}
                     </div>
                     <p className="text-xs text-slate-600 mt-1 leading-relaxed">{opt.desc}</p>
                   </button>
@@ -280,7 +329,7 @@ export function AdminUsersPanel({
                   setSreId(e.target.value);
                   setEscolaId('');
                 }}
-                className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-700"
+                className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#18375B]/20 focus:border-[#18375B]"
               >
                 <option value="">Todas / Não vinculada</option>
                 {sres.map((s) => (
@@ -298,7 +347,7 @@ export function AdminUsersPanel({
               <select
                 value={escolaId}
                 onChange={(e) => setEscolaId(e.target.value)}
-                className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-700"
+                className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#18375B]/20 focus:border-[#18375B]"
               >
                 <option value="">Nenhuma / Global</option>
                 {filteredEscolas.map((esc) => (
@@ -316,7 +365,7 @@ export function AdminUsersPanel({
                 value={cargo}
                 onChange={(e) => setCargo(e.target.value)}
                 placeholder="Ex: Diretor Escolar, ATB, Taxador"
-                className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-700"
+                className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#18375B]/20 focus:border-[#18375B]"
               />
             </div>
           </div>
@@ -325,7 +374,7 @@ export function AdminUsersPanel({
             <button
               type="submit"
               disabled={submitting}
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#18375B] hover:bg-[#2A527A] disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap"
             >
               <Plus className="w-4 h-4" />
               {submitting ? 'Cadastrando...' : 'Autorizar E-mail e Perfil'}
@@ -354,14 +403,14 @@ export function AdminUsersPanel({
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Buscar e-mail, nome ou escola"
-                className="pl-9 pr-3 py-1.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700 w-64"
+                className="pl-9 pr-3 py-1.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-[#18375B] w-64"
               />
             </div>
 
             <select
               value={filterPerfil}
               onChange={(e) => setFilterPerfil(e.target.value)}
-              className="px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-emerald-700"
+              className="px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-[#18375B]"
             >
               <option value="TODOS">Todos os perfis</option>
               <option value="ADMIN_SRE">Administrador Geral</option>
@@ -408,7 +457,7 @@ export function AdminUsersPanel({
                         onChange={(e) =>
                           handleChangePerfil(u.id, e.target.value as PerfilUsuario)
                         }
-                        className="px-2.5 py-1.5 text-xs font-medium border border-slate-300 rounded-md bg-white disabled:opacity-60 focus:outline-none focus:border-emerald-700"
+                        className="px-2.5 py-1.5 text-xs font-medium border border-slate-300 rounded-md bg-white disabled:opacity-60 focus:outline-none focus:border-[#18375B]"
                       >
                         {Object.entries(PERFIL_LABEL).map(([val, label]) => (
                           <option key={val} value={val}>
@@ -434,7 +483,7 @@ export function AdminUsersPanel({
                     <td className="py-3 px-4">
                       <span
                         className={`inline-flex items-center gap-1 text-xs font-medium ${
-                          u.ativo ? 'text-emerald-700' : 'text-slate-500'
+                          u.ativo ? 'text-[#18375B]' : 'text-slate-500'
                         }`}
                       >
                         {u.ativo ? (

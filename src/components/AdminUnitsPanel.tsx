@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from 'react';
-import { Building2, Calendar, Plus, Save, Shield, Trash2 } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { Building2, Calendar, Edit3, Plus, Save, Shield, Trash2, X } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import type { AuditLogRecord, EscolaRecord, SreRecord } from '../types';
 
@@ -11,6 +11,29 @@ interface AdminUnitsPanelProps {
   onRefresh: () => Promise<void>;
 }
 
+interface UnitsDraft {
+  sreNome: string;
+  sreCodigo: string;
+  sreCidade: string;
+  escCodigo: string;
+  escNome: string;
+  escMunicipio: string;
+  escSreId: string;
+}
+
+const UNITS_DRAFT_KEY = 'gguia_draft_admin_units';
+
+function loadUnitsDraft(): Partial<UnitsDraft> {
+  try {
+    const raw = sessionStorage.getItem(UNITS_DRAFT_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Partial<UnitsDraft>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 export function AdminUnitsPanel({
   sres,
   escolas,
@@ -18,24 +41,52 @@ export function AdminUnitsPanel({
   auditLogs,
   onRefresh,
 }: AdminUnitsPanelProps) {
-  const [sreNome, setSreNome] = useState('');
-  const [sreCodigo, setSreCodigo] = useState('');
-  const [sreCidade, setSreCidade] = useState('');
+  const initialDraft = loadUnitsDraft();
 
-  const [escCodigo, setEscCodigo] = useState('');
-  const [escNome, setEscNome] = useState('');
-  const [escMunicipio, setEscMunicipio] = useState('');
-  const [escSreId, setEscSreId] = useState('');
+  const [sreNome, setSreNome] = useState(initialDraft.sreNome || '');
+  const [sreCodigo, setSreCodigo] = useState(initialDraft.sreCodigo || '');
+  const [sreCidade, setSreCidade] = useState(initialDraft.sreCidade || '');
+
+  const [escCodigo, setEscCodigo] = useState(initialDraft.escCodigo || '');
+  const [escNome, setEscNome] = useState(initialDraft.escNome || '');
+  const [escMunicipio, setEscMunicipio] = useState(initialDraft.escMunicipio || '');
+  const [escSreId, setEscSreId] = useState(initialDraft.escSreId || '');
 
   const [janelaQi, setJanelaQi] = useState(settings.janela_qi_aberta !== 'false');
+  const [janelaOcorrencia, setJanelaOcorrencia] = useState(
+    settings.janela_ocorrencia_aberta !== 'false',
+  );
   const [janelaFaltas, setJanelaFaltas] = useState(settings.janela_faltas_aberta !== 'false');
   const [limiteQi, setLimiteQi] = useState(settings.data_limite_qi || '');
+  const [limiteOcorrencia, setLimiteOcorrencia] = useState(
+    settings.data_limite_ocorrencia || '',
+  );
   const [limiteFaltas, setLimiteFaltas] = useState(settings.data_limite_faltas || '');
+
+  const [editSre, setEditSre] = useState<SreRecord | null>(null);
+  const [editEscola, setEditEscola] = useState<EscolaRecord | null>(null);
 
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null,
   );
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    try {
+      const payload: UnitsDraft = {
+        sreNome,
+        sreCodigo,
+        sreCidade,
+        escCodigo,
+        escNome,
+        escMunicipio,
+        escSreId,
+      };
+      sessionStorage.setItem(UNITS_DRAFT_KEY, JSON.stringify(payload));
+    } catch {
+      // ignora restrições de storage
+    }
+  }, [sreNome, sreCodigo, sreCidade, escCodigo, escNome, escMunicipio, escSreId]);
 
   const handleCreateSre = async (e: FormEvent) => {
     e.preventDefault();
@@ -55,6 +106,33 @@ export function AdminUnitsPanel({
       setFeedback({
         type: 'error',
         text: err instanceof Error ? err.message : 'Erro ao cadastrar SRE.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUpdateSre = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editSre) return;
+    setBusy(true);
+    try {
+      await apiFetch(`/api/sres/${editSre.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          nome: editSre.nome,
+          codigo: editSre.codigo,
+          cidade: editSre.cidade,
+          superintendente: editSre.superintendente,
+        }),
+      });
+      setEditSre(null);
+      setFeedback({ type: 'success', text: 'SRE atualizada com sucesso.' });
+      await onRefresh();
+    } catch (err: unknown) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Erro ao atualizar SRE.',
       });
     } finally {
       setBusy(false);
@@ -90,6 +168,33 @@ export function AdminUnitsPanel({
     }
   };
 
+  const handleUpdateEscola = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editEscola) return;
+    setBusy(true);
+    try {
+      await apiFetch(`/api/escolas/${editEscola.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          codigo_inep: editEscola.codigo_inep,
+          nome: editEscola.nome,
+          municipio: editEscola.municipio,
+          sre_id: editEscola.sre_id || null,
+        }),
+      });
+      setEditEscola(null);
+      setFeedback({ type: 'success', text: 'Unidade Escolar atualizada com sucesso.' });
+      await onRefresh();
+    } catch (err: unknown) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Erro ao atualizar escola.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleSaveSettings = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
@@ -99,8 +204,10 @@ export function AdminUnitsPanel({
         method: 'PUT',
         body: JSON.stringify({
           janela_qi_aberta: String(janelaQi),
+          janela_ocorrencia_aberta: String(janelaOcorrencia),
           janela_faltas_aberta: String(janelaFaltas),
           data_limite_qi: limiteQi,
+          data_limite_ocorrencia: limiteOcorrencia,
           data_limite_faltas: limiteFaltas,
         }),
       });
@@ -142,7 +249,7 @@ export function AdminUnitsPanel({
         <div
           className={`p-3.5 rounded-lg border text-sm ${
             feedback.type === 'success'
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              ? 'bg-[#EBF3FA] border-blue-200 text-[#18375B]'
               : 'bg-red-50 border-red-200 text-red-900'
           }`}
         >
@@ -153,18 +260,19 @@ export function AdminUnitsPanel({
       {/* Janelas de Envio */}
       <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
         <div className="flex items-center gap-2.5">
-          <Calendar className="w-5 h-5 text-emerald-700" />
+          <Calendar className="w-5 h-5 text-[#18375B]" />
           <div>
             <h2 className="font-display text-base font-bold text-slate-900">
               Controle Temporal de Envio de Guias
             </h2>
             <p className="text-xs text-slate-500">
-              Define se as escolas podem criar e enviar novas Guias de QI e Faltas.
+              Define se as escolas podem criar, importar ou enviar novas Guias de QI, Ocorrências e
+              Faltas.
             </p>
           </div>
         </div>
 
-        <form onSubmit={handleSaveSettings} className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        <form onSubmit={handleSaveSettings} className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div className="p-4 rounded-lg border border-slate-200 space-y-3">
             <div className="flex items-center justify-between">
               <span className="text-sm font-semibold text-slate-900">Guias de QI</span>
@@ -173,47 +281,71 @@ export function AdminUnitsPanel({
                   type="checkbox"
                   checked={janelaQi}
                   onChange={(e) => setJanelaQi(e.target.checked)}
-                  className="rounded border-slate-300 text-emerald-700"
+                  className="rounded border-slate-300 text-[#18375B]"
                 />
-                {janelaQi ? 'Janela Aberta' : 'Janela Fechada'}
+                {janelaQi ? 'Aberta' : 'Fechada'}
               </label>
             </div>
             <div>
-              <label className="block text-xs text-slate-600 mb-1">Data limite de referência</label>
+              <label className="block text-xs text-slate-600 mb-1">Data limite</label>
               <input
                 type="datetime-local"
                 value={limiteQi}
                 onChange={(e) => setLimiteQi(e.target.value)}
-                className="w-full px-3 py-1.5 text-sm font-mono border border-slate-300 rounded-lg"
+                className="w-full px-3 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
               />
             </div>
           </div>
 
           <div className="p-4 rounded-lg border border-slate-200 space-y-3">
             <div className="flex items-center justify-between">
-              <span className="text-sm font-semibold text-slate-900">Faltas e Ocorrências</span>
+              <span className="text-sm font-semibold text-slate-900">Ocorrências</span>
+              <label className="inline-flex items-center gap-2 text-xs font-medium cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={janelaOcorrencia}
+                  onChange={(e) => setJanelaOcorrencia(e.target.checked)}
+                  className="rounded border-slate-300 text-[#18375B]"
+                />
+                {janelaOcorrencia ? 'Aberta' : 'Fechada'}
+              </label>
+            </div>
+            <div>
+              <label className="block text-xs text-slate-600 mb-1">Data limite</label>
+              <input
+                type="datetime-local"
+                value={limiteOcorrencia}
+                onChange={(e) => setLimiteOcorrencia(e.target.value)}
+                className="w-full px-3 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
+              />
+            </div>
+          </div>
+
+          <div className="p-4 rounded-lg border border-slate-200 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-semibold text-slate-900">Faltas</span>
               <label className="inline-flex items-center gap-2 text-xs font-medium cursor-pointer">
                 <input
                   type="checkbox"
                   checked={janelaFaltas}
                   onChange={(e) => setJanelaFaltas(e.target.checked)}
-                  className="rounded border-slate-300 text-emerald-700"
+                  className="rounded border-slate-300 text-[#18375B]"
                 />
-                {janelaFaltas ? 'Janela Aberta' : 'Janela Fechada'}
+                {janelaFaltas ? 'Aberta' : 'Fechada'}
               </label>
             </div>
             <div>
-              <label className="block text-xs text-slate-600 mb-1">Data limite de referência</label>
+              <label className="block text-xs text-slate-600 mb-1">Data limite</label>
               <input
                 type="datetime-local"
                 value={limiteFaltas}
                 onChange={(e) => setLimiteFaltas(e.target.value)}
-                className="w-full px-3 py-1.5 text-sm font-mono border border-slate-300 rounded-lg"
+                className="w-full px-3 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
               />
             </div>
           </div>
 
-          <div className="md:col-span-2 flex justify-end">
+          <div className="md:col-span-3 flex justify-end">
             <button
               type="submit"
               disabled={busy}
@@ -231,7 +363,7 @@ export function AdminUnitsPanel({
         {/* SREs */}
         <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
           <div className="flex items-center gap-2.5">
-            <Shield className="w-5 h-5 text-emerald-700" />
+            <Shield className="w-5 h-5 text-[#18375B]" />
             <h3 className="font-display text-base font-bold text-slate-900">
               Regionais (SREs) · {sres.length}
             </h3>
@@ -263,7 +395,7 @@ export function AdminUnitsPanel({
             <button
               type="submit"
               disabled={busy}
-              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold cursor-pointer"
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-[#18375B] hover:bg-[#2A527A] text-white text-sm font-semibold cursor-pointer"
             >
               <Plus className="w-4 h-4" />
               Adicionar
@@ -280,14 +412,24 @@ export function AdminUnitsPanel({
                     {s.cidade ? ` · ${s.cidade}` : ''}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => handleDeleteSre(s.id)}
-                  className="p-1.5 text-slate-400 hover:text-red-700 cursor-pointer"
-                  title="Remover SRE"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setEditSre(s)}
+                    className="p-1.5 text-slate-400 hover:text-[#18375B] cursor-pointer"
+                    title="Editar SRE"
+                  >
+                    <Edit3 className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteSre(s.id)}
+                    className="p-1.5 text-slate-400 hover:text-red-700 cursor-pointer"
+                    title="Remover SRE"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
             ))}
             {sres.length === 0 && (
@@ -299,7 +441,7 @@ export function AdminUnitsPanel({
         {/* Escolas */}
         <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
           <div className="flex items-center gap-2.5">
-            <Building2 className="w-5 h-5 text-emerald-700" />
+            <Building2 className="w-5 h-5 text-[#18375B]" />
             <h3 className="font-display text-base font-bold text-slate-900">
               Unidades Escolares · {escolas.length}
             </h3>
@@ -344,7 +486,7 @@ export function AdminUnitsPanel({
             <button
               type="submit"
               disabled={busy}
-              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold cursor-pointer"
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-[#18375B] hover:bg-[#2A527A] text-white text-sm font-semibold cursor-pointer"
             >
               <Plus className="w-4 h-4" />
               Adicionar
@@ -362,14 +504,24 @@ export function AdminUnitsPanel({
                     {esc.sre_nome ? ` · ${esc.sre_nome}` : ''}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => handleDeleteEscola(esc.id)}
-                  className="p-1.5 text-slate-400 hover:text-red-700 cursor-pointer"
-                  title="Remover Escola"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setEditEscola(esc)}
+                    className="p-1.5 text-slate-400 hover:text-[#18375B] cursor-pointer"
+                    title="Editar Escola"
+                  >
+                    <Edit3 className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteEscola(esc.id)}
+                    className="p-1.5 text-slate-400 hover:text-red-700 cursor-pointer"
+                    title="Remover Escola"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
             ))}
             {escolas.length === 0 && (
@@ -420,6 +572,139 @@ export function AdminUnitsPanel({
           </table>
         </div>
       </section>
+
+      {/* Modal Editar SRE */}
+      {editSre && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleUpdateSre}
+            className="bg-white border border-slate-200 rounded-xl w-full max-w-md p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-base font-bold text-slate-900">Editar SRE</h3>
+              <button
+                type="button"
+                onClick={() => setEditSre(null)}
+                className="p-1 text-slate-500 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <input
+              type="text"
+              required
+              value={editSre.nome}
+              onChange={(e) => setEditSre({ ...editSre, nome: e.target.value })}
+              placeholder="Nome"
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+            />
+            <input
+              type="text"
+              value={editSre.codigo || ''}
+              onChange={(e) => setEditSre({ ...editSre, codigo: e.target.value })}
+              placeholder="Código"
+              className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+            />
+            <input
+              type="text"
+              value={editSre.cidade || ''}
+              onChange={(e) => setEditSre({ ...editSre, cidade: e.target.value })}
+              placeholder="Cidade"
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditSre(null)}
+                className="px-4 py-2 text-sm border border-slate-300 rounded-lg cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={busy}
+                className="px-4 py-2 text-sm font-semibold bg-[#18375B] text-white rounded-lg cursor-pointer"
+              >
+                Salvar
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal Editar Escola */}
+      {editEscola && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleUpdateEscola}
+            className="bg-white border border-slate-200 rounded-xl w-full max-w-md p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-base font-bold text-slate-900">
+                Editar Unidade Escolar
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditEscola(null)}
+                className="p-1 text-slate-500 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <input
+              type="text"
+              required
+              value={editEscola.codigo_inep}
+              onChange={(e) => setEditEscola({ ...editEscola, codigo_inep: e.target.value })}
+              placeholder="Código INEP"
+              className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+            />
+            <input
+              type="text"
+              required
+              value={editEscola.nome}
+              onChange={(e) => setEditEscola({ ...editEscola, nome: e.target.value })}
+              placeholder="Nome da Escola"
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+            />
+            <input
+              type="text"
+              value={editEscola.municipio || ''}
+              onChange={(e) => setEditEscola({ ...editEscola, municipio: e.target.value })}
+              placeholder="Município"
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+            />
+            <select
+              value={editEscola.sre_id || ''}
+              onChange={(e) => setEditEscola({ ...editEscola, sre_id: e.target.value || null })}
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+            >
+              <option value="">Sem SRE vinculada</option>
+              {sres.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.nome}
+                </option>
+              ))}
+            </select>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditEscola(null)}
+                className="px-4 py-2 text-sm border border-slate-300 rounded-lg cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={busy}
+                className="px-4 py-2 text-sm font-semibold bg-[#18375B] text-white rounded-lg cursor-pointer"
+              >
+                Salvar
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

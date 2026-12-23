@@ -1,6 +1,7 @@
 import express from 'express';
 import crypto from 'crypto';
 import {
+  formatSupabaseErrorMessage,
   recordAuditLog,
   requireAuth,
   requireRole,
@@ -8,6 +9,7 @@ import {
   type PerfilUsuario,
 } from './middleware/auth.ts';
 import { getSupabaseAdmin, isSupabaseServerConfigured } from './supabase.ts';
+import { registerExtendedRoutes } from './routesExtended.ts';
 
 const VALID_PERFIS: PerfilUsuario[] = ['ADMIN_SRE', 'TAXADOR', 'DIRETOR', 'SECRETARIO'];
 
@@ -22,10 +24,59 @@ export function createApp() {
   // ============================================================================
   // HEALTH & CONFIG STATUS (PÚBLICO - SEM SEGREDOS)
   // ============================================================================
-  app.get('/api/health', (_req, res) => {
+  app.get('/api/health', async (_req, res) => {
+    let dbReady = false;
+    let dbIssue: string | null = null;
+    let extendedSchemaReady = false;
+    if (isSupabaseServerConfigured) {
+      try {
+        const supabase = getSupabaseAdmin();
+        const { data: existingAdmin, error: selectErr } = await supabase
+          .from('authorized_users')
+          .select('id, email, perfil, ativo')
+          .eq('email', 'elienayhemerson@gmail.com')
+          .maybeSingle();
+
+        if (selectErr) {
+          dbIssue = formatSupabaseErrorMessage(selectErr);
+        } else if (!existingAdmin || existingAdmin.perfil !== 'ADMIN_SRE' || !existingAdmin.ativo) {
+          const { error: upsertErr } = await supabase.from('authorized_users').upsert(
+            {
+              email: 'elienayhemerson@gmail.com',
+              nome: 'Elienay Hemerson',
+              perfil: 'ADMIN_SRE',
+              ativo: true,
+              created_by: 'system',
+            },
+            { onConflict: 'email' },
+          );
+          if (upsertErr) {
+            dbIssue = formatSupabaseErrorMessage(upsertErr);
+          } else {
+            dbReady = true;
+          }
+        } else {
+          dbReady = true;
+        }
+
+        if (dbReady) {
+          const [rOc, rSup, rInss] = await Promise.all([
+            supabase.from('guias_ocorrencia').select('id').limit(1),
+            supabase.from('suporte_chamados').select('id').limit(1),
+            supabase.from('calculadora_faixas_inss').select('id').limit(1),
+          ]);
+          extendedSchemaReady = !rOc.error && !rSup.error && !rInss.error;
+        }
+      } catch (err: unknown) {
+        dbIssue = err instanceof Error ? err.message : 'Erro ao conectar no Supabase.';
+      }
+    }
     res.json({
       ok: true,
       supabaseConfigured: isSupabaseServerConfigured,
+      dbReady,
+      dbIssue,
+      extendedSchemaReady,
       authProvider: 'google-supabase',
     });
   });
@@ -33,6 +84,282 @@ export function createApp() {
   // ============================================================================
   // AUTH & PROFILE
   // ============================================================================
+  const authRateMap = new Map<string, { count: number; resetAt: number }>();
+  const checkRateLimit = (key: string, maxRequests: number, windowMs = 60_000): boolean => {
+    const now = Date.now();
+    if (authRateMap.size > 1000) {
+      for (const [k, v] of authRateMap.entries()) {
+        if (v.resetAt <= now) authRateMap.delete(k);
+      }
+    }
+    const entry = authRateMap.get(key);
+    if (!entry || entry.resetAt <= now) {
+      authRateMap.set(key, { count: 1, resetAt: now + windowMs });
+      return true;
+    }
+    if (entry.count >= maxRequests) return false;
+    entry.count += 1;
+    return true;
+  };
+
+  async function findAuthUserByEmail(
+    email: string,
+  ): Promise<{ id: string; email?: string; hasPassword: boolean } | null> {
+    const supabase = getSupabaseAdmin();
+    let page = 1;
+    const perPage = 200;
+    while (page <= 10) {
+      const { data, error } = await supabase.auth.admin.listUsers({ page, perPage });
+      if (error) {
+        throw error;
+      }
+      const users = (data?.users ?? []) as Array<{
+        id: string;
+        email?: string;
+        identities?: Array<{ provider?: string }>;
+        app_metadata?: { provider?: string; providers?: string[] };
+      }>;
+      if (users.length === 0) return null;
+      const match = users.find((u) => (u.email || '').trim().toLowerCase() === email);
+      if (match) {
+        const identities = Array.isArray(match.identities) ? match.identities : [];
+        const metaProviders = Array.isArray(match.app_metadata?.providers)
+          ? match.app_metadata.providers
+          : match.app_metadata?.provider
+          ? [match.app_metadata.provider]
+          : [];
+        const providers = [
+          ...identities.map((i) => i.provider).filter((p): p is string => Boolean(p)),
+          ...metaProviders,
+        ];
+        const hasEmailProvider = providers.includes('email');
+        const hasOnlyOAuth = providers.length > 0 && !hasEmailProvider;
+        return {
+          id: match.id,
+          email: match.email,
+          hasPassword: hasEmailProvider || !hasOnlyOAuth,
+        };
+      }
+      if (users.length < perPage) return null;
+      page += 1;
+    }
+    return null;
+  }
+
+  app.post('/api/auth/check-email', async (req, res) => {
+    try {
+      const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown')
+        .split(',')[0]
+        .trim();
+      if (!checkRateLimit(`check:${ip}`, 25)) {
+        res.status(429).json({
+          error: 'RATE_LIMITED',
+          message: 'Muitas tentativas. Aguarde um minuto e tente novamente.',
+        });
+        return;
+      }
+
+      if (!isSupabaseServerConfigured) {
+        res.status(503).json({
+          error: 'SUPABASE_NOT_CONFIGURED',
+          message: 'Supabase não configurado no servidor.',
+        });
+        return;
+      }
+
+      const rawEmail = typeof req.body?.email === 'string' ? req.body.email : '';
+      const email = rawEmail.trim().toLowerCase();
+      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        res.status(400).json({ error: 'INVALID_EMAIL', message: 'Informe um e-mail válido.' });
+        return;
+      }
+
+      const supabase = getSupabaseAdmin();
+      const { data: authorized, error } = await supabase
+        .from('authorized_users')
+        .select('id, ativo')
+        .eq('email', email)
+        .maybeSingle();
+
+      if (error) {
+        console.error('[CHECK_EMAIL_ERROR]', error);
+        res.status(500).json({ error: 'DB_ERROR', message: formatSupabaseErrorMessage(error) });
+        return;
+      }
+
+      if (!authorized) {
+        res.json({
+          status: 'NOT_FOUND',
+          message:
+            'E-mail não encontrado na lista de acessos autorizados. Solicite o pré-cadastro ao administrador.',
+        });
+        return;
+      }
+
+      if (!authorized.ativo) {
+        res.json({
+          status: 'INACTIVE',
+          message: 'O acesso para este e-mail está desativado. Contate o administrador.',
+        });
+        return;
+      }
+
+      const existingAuth = await findAuthUserByEmail(email);
+      if (existingAuth) {
+        if (existingAuth.hasPassword) {
+          res.json({ status: 'LOGIN' });
+          return;
+        }
+        res.json({
+          status: 'GOOGLE_ONLY',
+          message: 'Este e-mail já está vinculado ao login com Google. Clique em "Entrar com Google".',
+        });
+        return;
+      }
+
+      res.json({ status: 'ONBOARDING' });
+    } catch (err) {
+      console.error('[CHECK_EMAIL_EXCEPTION]', err);
+      res.status(500).json({ error: 'INTERNAL_ERROR', message: 'Erro ao verificar e-mail.' });
+    }
+  });
+
+  app.post('/api/auth/complete-onboarding', async (req, res) => {
+    try {
+      const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown').split(',')[0].trim();
+      if (!checkRateLimit(`onboard:${ip}`, 10)) {
+        res.status(429).json({
+          error: 'RATE_LIMITED',
+          message: 'Muitas tentativas. Aguarde um minuto e tente novamente.',
+        });
+        return;
+      }
+
+      if (!isSupabaseServerConfigured) {
+        res.status(503).json({
+          error: 'SUPABASE_NOT_CONFIGURED',
+          message: 'Supabase não configurado no servidor.',
+        });
+        return;
+      }
+
+      const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+      const nome = typeof req.body?.nome === 'string' ? req.body.nome.trim() : '';
+      const masp = typeof req.body?.masp === 'string' ? req.body.masp.trim() : '';
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      const confirmPassword =
+        typeof req.body?.confirmPassword === 'string' ? req.body.confirmPassword : '';
+
+      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        res.status(400).json({ error: 'Informe um e-mail válido.' });
+        return;
+      }
+      if (nome.length < 3 || nome.length > 160) {
+        res.status(400).json({ error: 'Informe seu nome completo (mínimo 3 caracteres).' });
+        return;
+      }
+      if (masp.length < 3 || masp.length > 40) {
+        res.status(400).json({ error: 'Informe seu MASP ou número de registro válido.' });
+        return;
+      }
+      if (password.length < 8) {
+        res.status(400).json({ error: 'A senha deve ter no mínimo 8 caracteres.' });
+        return;
+      }
+      if (password !== confirmPassword) {
+        res.status(400).json({ error: 'As senhas digitadas não conferem.' });
+        return;
+      }
+
+      const supabase = getSupabaseAdmin();
+      const { data: authorized, error: lookupErr } = await supabase
+        .from('authorized_users')
+        .select('id, email, perfil, ativo')
+        .eq('email', email)
+        .maybeSingle();
+
+      if (lookupErr) {
+        res.status(500).json({ error: formatSupabaseErrorMessage(lookupErr) });
+        return;
+      }
+
+      if (!authorized) {
+        res.status(403).json({
+          error:
+            'Este e-mail não está pré-cadastrado no sistema. Solicite liberação ao administrador.',
+        });
+        return;
+      }
+
+      if (!authorized.ativo) {
+        res.status(403).json({
+          error: 'O acesso para este e-mail está desativado. Contate o administrador.',
+        });
+        return;
+      }
+
+      if (!checkRateLimit(`onboard-email:${email}`, 5)) {
+        res.status(429).json({
+          error: 'Muitas tentativas para este e-mail. Aguarde um minuto e tente novamente.',
+        });
+        return;
+      }
+
+      const existingAuth = await findAuthUserByEmail(email);
+      if (existingAuth) {
+        res.status(409).json({
+          error:
+            'Este e-mail já possui uma conta ativa. Utilize sua senha ou o botão Entrar com Google.',
+        });
+        return;
+      }
+
+      const { error: createAuthErr } = await supabase.auth.admin.createUser({
+        email,
+        password,
+        email_confirm: true,
+        user_metadata: { full_name: nome, masp },
+      });
+
+      if (createAuthErr) {
+        const msg = (createAuthErr.message || '').toLowerCase();
+        if (msg.includes('already') || msg.includes('exists') || msg.includes('registered')) {
+          res.status(409).json({
+            error:
+              'Este e-mail já possui uma conta ativa. Utilize sua senha ou o botão Entrar com Google.',
+          });
+          return;
+        }
+        console.error('[ONBOARD_CREATE_AUTH_ERROR]', createAuthErr);
+        res.status(500).json({ error: 'Erro ao ativar acesso no provedor de autenticação.' });
+        return;
+      }
+
+      await supabase
+        .from('authorized_users')
+        .update({
+          nome,
+          masp,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', authorized.id);
+
+      await recordAuditLog({
+        actor_email: email,
+        actor_perfil: authorized.perfil,
+        acao: 'PRIMEIRO_ACESSO_EMAIL',
+        entidade: 'authorized_users',
+        entidade_id: authorized.id,
+        detalhes: { masp },
+      });
+
+      res.json({ created: true, email });
+    } catch (err) {
+      console.error('[COMPLETE_ONBOARDING_ERROR]', err);
+      res.status(500).json({ error: 'Erro interno ao concluir o cadastro.' });
+    }
+  });
+
   app.get('/api/auth/me', requireAuth, async (req: AuthRequest, res) => {
     try {
       const user = req.authUser!;
@@ -155,7 +482,7 @@ export function createApp() {
 
       const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
       if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-        res.status(400).json({ error: 'Informe um e-mail Google válido.' });
+        res.status(400).json({ error: 'Informe um e-mail válido.' });
         return;
       }
 
@@ -507,8 +834,10 @@ export function createApp() {
       const allowedKeys = [
         'janela_qi_aberta',
         'janela_faltas_aberta',
+        'janela_ocorrencia_aberta',
         'data_limite_qi',
         'data_limite_faltas',
+        'data_limite_ocorrencia',
       ];
       const payload = req.body || {};
       const rows = allowedKeys
@@ -1290,6 +1619,8 @@ export function createApp() {
       res.status(500).json({ error: 'Erro ao excluir registro.' });
     }
   });
+
+  registerExtendedRoutes(app);
 
   // Fallback JSON 404 para rotas /api não encontradas
   app.use('/api', (req, res) => {

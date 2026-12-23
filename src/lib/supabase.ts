@@ -33,6 +33,20 @@ export async function signInWithGoogle() {
   }
 }
 
+export async function signInWithEmailPassword(email: string, password: string) {
+  if (!supabase) {
+    throw new Error('Supabase não configurado no ambiente.');
+  }
+  const { data, error } = await supabase.auth.signInWithPassword({
+    email: email.trim().toLowerCase(),
+    password,
+  });
+  if (error) {
+    throw error;
+  }
+  return data;
+}
+
 export async function signOutGoogle() {
   if (!supabase) return;
   await supabase.auth.signOut();
